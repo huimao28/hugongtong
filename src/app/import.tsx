@@ -157,14 +157,14 @@ function createStyles(colors: ThemeColors) {
     title: {
       color: colors.text,
       fontSize: 22,
-      fontFamily: 'serif',
+      fontFamily: 'sans-serif',
       fontWeight: '800',
     },
     subtitle: {
       marginTop: 3,
       color: colors.muted,
       fontSize: 10,
-      fontFamily: 'serif',
+      fontFamily: 'sans-serif',
       lineHeight: 15,
     },
     card: {

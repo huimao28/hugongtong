@@ -4,7 +4,7 @@
 
 > **非官方声明**：本项目为个人开发的学习/自用工具，与学校及其下属部门、图书馆、各后勤服务商等第三方均无隶属、合作或授权关系。相关服务的使用须遵守其自身规则与学校管理规定；作者不对第三方服务的可用性、数据准确性或交易结果承担责任。详见 App 内《用户协议》《隐私政策》《风险告知与免责声明》。
 
-当前版本：**1.1.1**（versionCode 38）· 更新日志见 [CHANGELOG.md](./CHANGELOG.md)
+当前版本：**1.1.2**（versionCode 60）· 更新日志见 [CHANGELOG.md](./CHANGELOG.md)
 
 ## 功能
 
@@ -16,12 +16,12 @@
 - **服务大厅**：教务考试 / 成绩移动端查询、校园卡、请假与节假日离返校、第二课堂、校园 AI 对话等校内入口；**常用入口长按可自定义排序**。
 - **图书馆**：统一身份认证登录后使用我的借阅、我的推荐、电子证、图书检索、电子资源等应用；存包柜预约需按图书馆自身规则在馆方渠道内完成。
 - **外观与主题**：4 套纸本配色（湖工纸本 / 海盐蓝绿 · 浅色，夜读纸本 / 墨玉流光 · 深色），支持浅色 / 深色 / 跟随系统，玻璃质感、圆角、动效可调；底栏为可透出下方内容的液态玻璃。
-- **更新**：正式版查询 GitHub Release（并支持自建静态版本清单），测试版只查 GitHub 预发布。
+- **更新**：正式版读取仓库静态版本清单 `announcements/update.json`（取不到时退回 GitHub Release），测试版读清单的 `test` 字段或 GitHub 预发布。
 
 ## 设计说明
 
 - **纸本设计语言**：统一的纸色底、宋体标题、墨色正文与「湖工」水印，所有卡片、分段控件、弹层、底部导航共用同一套玻璃 / 圆角 / 动效令牌。
-- **字体**：内嵌思源宋体（Noto Serif CJK SC）子集（`assets/fonts/`，约 4.5 MB × 2），中文标题在任何 ROM 上都能显示衬线字形，不再依赖系统的 `serif` 族。字体依 SIL Open Font License 1.1 授权，许可文本见 `assets/fonts/OFL.txt`；由 `plugins/with-paper-fonts` 在 prebuild 时拷入 Android 工程。
+- **字体**：全部使用系统默认无衬线字体，不内嵌字体文件（早期版本的思源宋体子集已移除，安装包减约 9 MB）。
 - **液态玻璃**：底部导航、分段控件与弹层使用真实模糊（expo-blur + BlurTargetView），每个 Tab 页面各自提供 BlurTarget，底栏按当前 Tab 取对应目标，就能透过底栏看到被模糊的页面内容。
 
 ## 隐私与安全
@@ -46,7 +46,7 @@
 ```bash
 npm install          # postinstall 会执行 scripts/patch-webview-dialogs.mjs
 npx expo start       # 开发
-npx expo prebuild -p android   # 生成 android/ 工程（字体由 plugins/with-paper-fonts 自动拷入）
+npx expo prebuild -p android   # 生成 android/ 工程
 npx expo run:android # 本地构建 Android（需已配置 Android SDK / 模拟器或真机）
 npm run lint         # ESLint
 npx tsc --noEmit     # 类型检查
@@ -59,11 +59,10 @@ npx tsc --noEmit     # 类型检查
 复制 `.env.example` 为 `.env.local`（已被忽略）后填写：
 
 ```bash
-EXPO_PUBLIC_QWEATHER_API_KEY=天气接口 Key    # 可选
-EXPO_PUBLIC_QWEATHER_API_HOST=天气接口 Host  # 可选
+EXPO_PUBLIC_AI_BASE_URL=https://your-server.example.com:端口   # 可选：小湖 AI 与天气缓存服务
 ```
 
-未配置时自动使用免密钥的公共天气源，无需任何密钥即可运行。**请勿把真实 Key 提交到仓库**。
+配置后：今日页「小湖」优先向服务端请求按场景生成的个性化话语（结合课表、天气、时间、水电余额，失败自动回退预生成寄语 / 一言 / 今日诗词）；天气改用服务端缓存的和风数据（全用户共用一份，15 分钟刷新），服务端不可达时回退到 Open-Meteo。留空则完全使用本地直连逻辑，行为与旧版一致。和风天气与 AI 密钥只放在服务端（见仓库外的 `ai-feed-server`），不打进安装包。**请勿把真实 Key 提交到仓库**。
 
 ### 关于天气定位
 
@@ -71,9 +70,10 @@ EXPO_PUBLIC_QWEATHER_API_HOST=天气接口 Host  # 可选
 
 ### 更新通道
 
-- 正式版：GitHub Releases 的 `latest`（tag 形如 `v1.1.1`，正文里写 `versionCode: NN` 与 `SHA-256: …`，附件为 `.apk`），并会参考 `src/config.ts` 的 `UPDATE_BASE_URL` 静态清单。
-- 测试版（版本名带 `-test`）：只查 GitHub 预发布（tag 带 `-test`）。
-- Fork 或二次分发时请把 `src/config.ts` 的 `UPDATE_BASE_URL` 换成自己的地址，或留空关闭。
+- 正式版：读取仓库里的静态版本清单 `announcements/update.json`（结构：`{ "schema": 1, "stable": { versionCode, versionName, apkUrl, sha256, size, notes, force?, publishedAt, altUrls? }, "test": { … } }`）。客户端并行请求 jsDelivr、GitHub 镜像、raw.githubusercontent.com，均不占用 GitHub API 匿名配额；结果缓存在本机，比本机更旧的响应会被忽略。所有线路都取不到时，退回 GitHub Releases 的 `latest`（tag 形如 `v1.1.1`，正文里写 `versionCode: NN` 与 `SHA-256: …`，附件为 `.apk`）。
+- 测试版（版本名带 `-test`）：优先读清单里的 `test` 字段，没有时查 GitHub 预发布（tag 带 `-test`）。
+- 发布新版时：先上传 APK 到 GitHub Release，再更新 `announcements/update.json`（`scripts/update-manifest.mjs` 可根据 APK 自动生成条目）。
+- Fork 或二次分发时请把 `src/services/update.ts` 的 `GITHUB_REPO` 换成自己的仓库，或移除更新功能。
 
 ## 目录结构
 
@@ -87,8 +87,7 @@ src/
   theme.ts       # 纸本主题配色与玻璃 / 圆角 / 动效令牌
   theme/paper.ts # 字体、字号、间距与圆角尺度
   constants/     # 法律文档（用户协议 / 隐私政策 / 免责声明）
-plugins/         # Expo 配置插件（CMake 短路径、内嵌字体）
-assets/fonts/    # 内嵌思源宋体子集（OFL 1.1）
+plugins/         # Expo 配置插件（CMake 短路径）
 scripts/         # 图标、签名、WebView 弹窗补丁等脚本
 ```
 
@@ -107,4 +106,4 @@ scripts/         # 图标、签名、WebView 弹窗补丁等脚本
 
 ## 许可协议
 
-本项目采用 [MIT License](./LICENSE) 开源，版权归 Hiroshi2233 所有。第三方依赖、接口服务及校园品牌名称归各自权利人所有；内嵌字体（思源宋体 / Noto Serif CJK SC）依 SIL Open Font License 1.1 授权。
+本项目采用 [MIT License](./LICENSE) 开源，版权归 Hiroshi2233 所有。第三方依赖、接口服务及校园品牌名称归各自权利人所有。

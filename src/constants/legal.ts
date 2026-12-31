@@ -203,7 +203,7 @@ export const LEGAL_DOCUMENTS: LegalDocument[] = [
       {
         title: '六、第三方组件与网站清单',
         paragraphs: [
-          '6.1 本应用使用的功能性组件包括：React Native / Expo 基础框架及各系统能力模块（网络、相机、定位、文件选择、剪贴板、安全存储、SVG 渲染等）、React Native WebView（打开第三方网页并共享其 Cookie）、AsyncStorage（本地键值存储）、expo-secure-store（安全存储，如适用）等。上述组件仅用于实现本应用功能，不用于广告投放或用户画像。本应用内嵌思源宋体（Noto Serif CJK SC）子集字体用于界面排版，依 SIL Open Font License 1.1 授权使用（许可文本见仓库 assets/fonts/OFL.txt），字体文件随安装包提供，不联网、不收集任何信息。',
+          '6.1 本应用使用的功能性组件包括：React Native / Expo 基础框架及各系统能力模块（网络、相机、定位、文件选择、剪贴板、安全存储、SVG 渲染等）、React Native WebView（打开第三方网页并共享其 Cookie）、AsyncStorage（本地键值存储）、expo-secure-store（安全存储，如适用）等。上述组件仅用于实现本应用功能，不用于广告投放或用户画像。本应用界面使用系统默认字体，不内嵌额外字体文件。',
           '6.2 本应用通过 WebView 打开或跳转的第三方网站包括但不限于学校统一身份认证、办事大厅、教务、学工、一卡通、趣智、充电平台、图书馆/超星及相关数据库、校内 AI 平台、天气网站等。这些网站可能根据其自身隐私政策设置 Cookie、收集设备信息、位置信息或操作记录，请在使用前查阅对应平台隐私政策。',
           '6.3 部分学校内部或第三方页面可能仍使用 HTTP 明文传输或混合内容，其传输安全由对应平台负责；在条件允许时本应用优先使用 HTTPS 访问。',
         ],

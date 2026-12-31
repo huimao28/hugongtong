@@ -292,15 +292,31 @@ async function wpEnvelope<T>(
     const queryString = qs.toString()
     if (queryString) url += `${url.includes('?') ? '&' : '?'}${queryString}`
   }
-  const res = await fetch(url, {
-    method,
-    headers: wpHeaders(token, options.body !== undefined),
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  })
-  if (res.status === 401) {
-    throw new WashpayerError('充电登录已过期，请重新导入登录令牌。', 401)
+  // 连接与读取正文共用 15 秒超时：写操作超时后提示「结果未确认」，由界面刷新对账，不自动重试
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 15000)
+  let res: Response
+  let text: string
+  try {
+    res = await fetch(url, {
+      method,
+      headers: wpHeaders(token, options.body !== undefined),
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: controller.signal,
+    })
+    if (res.status === 401) {
+      throw new WashpayerError('充电登录已过期，请重新导入登录令牌。', 401)
+    }
+    text = await res.text()
+  } catch (err) {
+    if (err instanceof WashpayerError) throw err
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new WashpayerError('充电服务响应超时，结果未确认，请稍后刷新查看。')
+    }
+    throw new WashpayerError('充电服务网络异常，结果未确认，请检查网络后重试。')
+  } finally {
+    clearTimeout(timer)
   }
-  const text = await res.text()
   let json: { payload?: T; result?: number; description?: string }
   try {
     json = JSON.parse(text) as { payload?: T; result?: number; description?: string }

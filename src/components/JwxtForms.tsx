@@ -181,7 +181,7 @@ function createStyles(colors: ThemeColors) {
     ehallStatusTitle: {
       color: colors.text,
       fontSize: 12.5,
-      fontFamily: 'serif',
+      fontFamily: 'sans-serif',
       fontWeight: '700',
     },
     ehallStatusText: {

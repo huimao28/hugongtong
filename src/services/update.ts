@@ -1,16 +1,27 @@
+import AsyncStorage from '@react-native-async-storage/async-storage'
 import * as Application from 'expo-application'
 import * as FileSystem from 'expo-file-system/legacy'
 import * as IntentLauncher from 'expo-intent-launcher'
 import { sha256 } from 'js-sha256'
 import { toByteArray } from 'base64-js'
 import { NativeModules, Platform } from 'react-native'
-import { GITHUB_MIRROR_PREFIXES, UPDATE_BASE_URL } from '../config'
+import { GITHUB_MIRROR_PREFIXES } from '../config'
+import {
+  pickUpdateManifest,
+  type ParsedUpdateManifest,
+  type UpdateChannel,
+} from '../utils/updateManifest'
 import { clearCachedUpdateApks } from './cache'
 
 export const GITHUB_REPO = 'Hiroshi2233/hugongtong'
+export const UPDATE_MANIFEST_BRANCH = 'main'
+export const UPDATE_MANIFEST_PATH = 'announcements/update.json'
 
-const GITHUB_LATEST_RELEASE_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`
-const GITHUB_RELEASES_API = `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=50`
+const GITHUB_API = 'https://api.github.com'
+const GITHUB_LATEST_RELEASE_API = `${GITHUB_API}/repos/${GITHUB_REPO}/releases/latest`
+const GITHUB_RELEASES_API = `${GITHUB_API}/repos/${GITHUB_REPO}/releases?per_page=50`
+const UPDATE_MANIFEST_CACHE_KEY = 'hgt.update.manifest.v1'
+const MANIFEST_TIMEOUT_MS = 6000
 const MULTI_THREADS = 6
 const SLOW_SPEED_BPS = 40 * 1024
 const VERY_SLOW_SPEED_BPS = 20 * 1024
@@ -29,7 +40,7 @@ export interface UpdateManifest {
   notes: string
   force?: boolean
   publishedAt: number
-  /** 同一版本在其他通道的备用下载地址（如 Qoder 与 GitHub 同时发布时）。 */
+  /** 同一版本的其他备用下载地址（如同时上传到别的托管）。 */
   altUrls?: string[]
 }
 
@@ -38,7 +49,8 @@ export interface UpdateCheckResult {
   currentVersionCode: number
   latest: UpdateManifest | null
   available: boolean
-  source: 'github' | 'qoder' | 'test'
+  /** repo = 仓库静态清单 announcements/update.json；github = GitHub Releases API 兜底；test = 测试版 */
+  source: 'repo' | 'github' | 'test'
 }
 
 function currentVersionCode(): number {
@@ -52,27 +64,6 @@ export function currentAppVersion(): { name: string; code: number } {
     name: Application.nativeApplicationVersion ?? '1.0.0',
     code: currentVersionCode(),
   }
-}
-
-async function fetchQoderLatest(): Promise<UpdateManifest | null> {
-  if (!UPDATE_BASE_URL) return null
-  const params = new URLSearchParams({
-    platform: Platform.OS,
-    versionCode: String(currentAppVersion().code),
-    package: Application.applicationId ?? '',
-    t: String(Date.now()),
-  })
-  const res = await fetch(`${UPDATE_BASE_URL.replace(/\/$/, '')}/version.json?${params.toString()}`, {
-    headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
-  })
-  if (!res.ok) throw new Error(`更新服务返回 ${res.status}`)
-  const data = (await res.json()) as UpdateManifest & {
-    latest?: UpdateManifest | null
-  }
-  const direct = data as UpdateManifest
-  if (data.latest) return data.latest
-  if (typeof direct.versionCode === 'number' && typeof direct.apkUrl === 'string') return direct
-  return null
 }
 
 function compareVersionNames(candidate: string, current: string): number {
@@ -144,7 +135,7 @@ async function fetchGithubLatest(): Promise<UpdateManifest | null> {
   return manifest
 }
 
-/** 测试版更新：只在 GitHub 仓库查找最新的预发布（tag 含 -test），忽略正式版与 Qoder。 */
+/** 测试版更新兜底：在 GitHub 仓库查找最新的预发布（tag 含 -test）。 */
 async function fetchGithubTestLatest(): Promise<UpdateManifest | null> {
   const res = await fetch(GITHUB_RELEASES_API, { headers: githubHeaders() })
   if (!res.ok) throw new Error(`GitHub 测试更新服务返回 ${res.status}`)
@@ -168,6 +159,91 @@ async function fetchGithubTestLatest(): Promise<UpdateManifest | null> {
   return best
 }
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    return await fetch(url, { ...init, signal: controller.signal })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** 静态版本清单的多条线路（均不经过 api.github.com 匿名配额，api contents 仅作最后兜底）。 */
+function updateManifestSources(stamp: string): string[] {
+  const rawUrl = `https://raw.githubusercontent.com/${GITHUB_REPO}/${UPDATE_MANIFEST_BRANCH}/${UPDATE_MANIFEST_PATH}?t=${stamp}`
+  return [
+    `https://gcore.jsdelivr.net/gh/${GITHUB_REPO}@${UPDATE_MANIFEST_BRANCH}/${UPDATE_MANIFEST_PATH}?t=${stamp}`,
+    `https://fastly.jsdelivr.net/gh/${GITHUB_REPO}@${UPDATE_MANIFEST_BRANCH}/${UPDATE_MANIFEST_PATH}?t=${stamp}`,
+    ...GITHUB_MIRROR_PREFIXES.map((prefix) => `${prefix}${rawUrl}`),
+    rawUrl,
+    `${GITHUB_API}/repos/${GITHUB_REPO}/contents/${UPDATE_MANIFEST_PATH}?ref=${UPDATE_MANIFEST_BRANCH}&t=${stamp}`,
+  ]
+}
+
+async function readCachedUpdateManifest(channel: UpdateChannel): Promise<UpdateManifest | null> {
+  try {
+    const raw = await AsyncStorage.getItem(UPDATE_MANIFEST_CACHE_KEY)
+    if (!raw) return null
+    return pickUpdateManifest(JSON.parse(raw), channel)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 读取仓库里的静态版本清单 announcements/update.json（与公告相同的多源思路）。
+ * 所有线路并行请求，取版本最高的一份；比本机缓存更旧的结果（CDN 未刷新）忽略；全部失败时用缓存。
+ */
+async function fetchUpdateManifestFromRepo(channel: UpdateChannel): Promise<UpdateManifest | null> {
+  const cached = await readCachedUpdateManifest(channel)
+  const stamp = String(Date.now())
+  const settled = await Promise.allSettled(
+    updateManifestSources(stamp).map(async (url) => {
+      const res = await fetchWithTimeout(
+        url,
+        {
+          headers: {
+            Accept: 'application/vnd.github.raw+json',
+            'User-Agent': 'hugongtong-app',
+            'Cache-Control': 'no-cache',
+          },
+        },
+        MANIFEST_TIMEOUT_MS,
+      )
+      if (!res.ok) throw new Error(`更新清单返回 ${res.status}`)
+      const data: unknown = JSON.parse(await res.text())
+      const manifest = pickUpdateManifest(data, channel)
+      if (!manifest) throw new Error('更新清单缺少当前通道')
+      return { data, manifest }
+    }),
+  )
+  const usable: { data: unknown; manifest: ParsedUpdateManifest }[] = []
+  for (const item of settled) {
+    if (item.status === 'fulfilled') usable.push(item.value)
+  }
+  if (usable.length === 0) return cached
+  usable.sort((a, b) => compareManifests(b.manifest, a.manifest))
+  const best = usable[0]
+  // CDN 缓存未刷新时可能返回比本机已见过的更旧的清单，忽略它
+  if (
+    cached &&
+    cached.versionCode > 0 &&
+    best.manifest.versionCode > 0 &&
+    best.manifest.versionCode < cached.versionCode
+  ) {
+    return cached
+  }
+  await AsyncStorage.setItem(UPDATE_MANIFEST_CACHE_KEY, JSON.stringify(best.data)).catch(
+    () => undefined,
+  )
+  return best.manifest
+}
+
 function isNewer(latest: UpdateManifest, current: { name: string; code: number }): boolean {
   if (latest.versionCode > 0) return latest.versionCode > current.code
   return compareVersionNames(latest.versionName, current.name) > 0
@@ -180,20 +256,22 @@ function compareManifests(a: UpdateManifest, b: UpdateManifest): number {
   return compareVersionNames(b.versionName, a.versionName)
 }
 
-function sameRelease(a: UpdateManifest, b: UpdateManifest): boolean {
-  if (a.versionCode > 0 && b.versionCode > 0) return a.versionCode === b.versionCode
-  return compareVersionNames(a.versionName, b.versionName) === 0
-}
-
 /**
  * 检查更新：
- * - 测试版只查 GitHub 测试预发布，不查 Qoder；
- * - 正式版同时查询 GitHub 与 Qoder 两个来源，取版本更高的一个，并把同版本的另一来源加入备用下载地址。
+ * - 优先读取仓库静态清单 announcements/update.json（不走 GitHub API 配额）；
+ * - 清单全部线路都取不到时，正式版退回 GitHub Releases API，测试版退回 GitHub 预发布列表；
+ * - 测试版优先读清单里的 test 字段。
  */
 export async function checkForUpdate(): Promise<UpdateCheckResult> {
   const current = currentAppVersion()
   if (IS_TEST_BUILD) {
-    const latest = await fetchGithubTestLatest()
+    let latest: UpdateManifest | null = null
+    try {
+      latest = await fetchUpdateManifestFromRepo('test')
+    } catch {
+      latest = null
+    }
+    if (!latest) latest = await fetchGithubTestLatest()
     if (!latest) {
       return {
         currentVersionName: current.name,
@@ -215,64 +293,35 @@ export async function checkForUpdate(): Promise<UpdateCheckResult> {
     }
   }
 
-  const settled = await Promise.allSettled([fetchGithubLatest(), fetchQoderLatest()])
-  const sources: { source: 'github' | 'qoder'; manifest: UpdateManifest }[] = []
-  let firstError: unknown = null
-  settled.forEach((item, index) => {
-    const source = index === 0 ? 'github' : 'qoder'
-    if (item.status === 'fulfilled') {
-      if (item.value) sources.push({ source, manifest: item.value })
-    } else if (!firstError) {
-      firstError = item.reason
-    }
-  })
-  if (sources.length === 0) {
-    throw firstError instanceof Error ? firstError : new Error('检查更新失败')
+  let latest: UpdateManifest | null = null
+  let source: 'repo' | 'github' = 'repo'
+  try {
+    latest = await fetchUpdateManifestFromRepo('stable')
+  } catch {
+    latest = null
   }
-  sources.sort((a, b) => compareManifests(a.manifest, b.manifest))
-  const best = sources[0]
-  const available = isNewer(best.manifest, current)
-  if (!available) {
-    return {
-      currentVersionName: current.name,
-      currentVersionCode: current.code,
-      latest: null,
-      available: false,
-      source: best.source,
-    }
+  if (!latest) {
+    latest = await fetchGithubLatest()
+    if (!latest) throw new Error('检查更新失败')
+    source = 'github'
   }
-  const altUrls = sources
-    .slice(1)
-    .filter((item) => sameRelease(item.manifest, best.manifest))
-    .map((item) => item.manifest.apkUrl)
-    .filter(Boolean)
+  const available = isNewer(latest, current)
   return {
     currentVersionName: current.name,
     currentVersionCode: current.code,
-    latest: {
-      ...best.manifest,
-      versionCode:
-        best.manifest.versionCode > 0 ? best.manifest.versionCode : current.code + 1,
-      altUrls,
-    },
-    available: true,
-    source: best.source,
+    latest: available
+      ? { ...latest, versionCode: latest.versionCode > 0 ? latest.versionCode : current.code + 1 }
+      : null,
+    available,
+    source,
   }
-}
-
-function resolveUrl(url: string): string {
-  if (/^https?:\/\//i.test(url)) return url
-  const origin = UPDATE_BASE_URL.match(/^https?:\/\/[^/]+/)?.[0] ?? UPDATE_BASE_URL
-  if (url.startsWith('/')) return `${origin}${url}`
-  return `${UPDATE_BASE_URL.replace(/\/$/, '')}/${url}`
 }
 
 function expandUrlCandidates(url: string): string[] {
-  const resolved = resolveUrl(url)
-  if (/^https:\/\/github\.com\//i.test(resolved)) {
-    return [...GITHUB_MIRROR_PREFIXES.map((prefix) => `${prefix}${resolved}`), resolved]
+  if (/^https:\/\/github\.com\//i.test(url)) {
+    return [...GITHUB_MIRROR_PREFIXES.map((prefix) => `${prefix}${url}`), url]
   }
-  return [resolved]
+  return [url]
 }
 
 function buildDownloadCandidates(manifest: UpdateManifest): string[] {
@@ -476,7 +525,10 @@ async function tryDownload(
 }
 
 async function fetchAlternateManifests(manifest: UpdateManifest): Promise<UpdateManifest[]> {
-  const settled = await Promise.allSettled([fetchGithubLatest(), fetchQoderLatest()])
+  const settled = await Promise.allSettled([
+    fetchUpdateManifestFromRepo('stable'),
+    fetchGithubLatest(),
+  ])
   const result: UpdateManifest[] = []
   for (const item of settled) {
     if (item.status !== 'fulfilled' || !item.value) continue

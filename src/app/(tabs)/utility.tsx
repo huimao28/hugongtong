@@ -66,21 +66,10 @@ import type { ThemeColors } from '../../theme'
 import * as EM from '../../utils/elecMeters'
 import { friendlyError } from '../../utils/errors'
 import { setScanHandler } from '../../utils/scanEvents'
+import { isSupplyNow, SUPPLY_SLOTS } from '../../utils/supply'
 
 type UtilityTab = 'shower' | 'bath' | 'drink' | 'elec'
 type BillKind = 'shower' | 'dispenser' | 'elec'
-
-const SUPPLY_SLOTS = [
-  { label: '早', time: '6:30–9:30', start: 6 * 60 + 30, end: 9 * 60 + 30 },
-  { label: '午', time: '11:30–13:30', start: 11 * 60 + 30, end: 13 * 60 + 30 },
-  { label: '晚', time: '17:00–23:00', start: 17 * 60, end: 23 * 60 },
-]
-
-function isSupplyNow(slot: (typeof SUPPLY_SLOTS)[number]): boolean {
-  const now = new Date()
-  const minutes = now.getHours() * 60 + now.getMinutes()
-  return minutes >= slot.start && minutes <= slot.end
-}
 
 function isDispenserSupplyNow(): boolean {
   const hour = new Date().getHours()
@@ -158,6 +147,7 @@ export function UtilityScreen({ embedded = false }: { embedded?: boolean } = {})
     billsLoading,
     lastResult,
     clearLastResult,
+    active: activeWater,
     refreshAllStatuses,
     refreshBills,
     refreshCard,
@@ -266,14 +256,15 @@ export function UtilityScreen({ embedded = false }: { embedded?: boolean } = {})
         void refreshBills()
         setPulse((n) => n + 1)
         timer = setInterval(() => {
-          void refreshAllStatuses()
+          // 有进行中的会话时由 UtilityProvider 统一对账，这里只刷新空闲设备的状态
+          if (Object.keys(activeWater).length === 0) void refreshAllStatuses()
         }, 7000)
       }, 250)
       return () => {
         clearTimeout(startTimer)
         if (timer) clearInterval(timer)
       }
-    }, [provider, qzhq, refreshAllStatuses, refreshBills]),
+    }, [provider, qzhq, activeWater, refreshAllStatuses, refreshBills]),
   )
 
   // 慧生活798 的控水扣费实际走一卡通（798 自己的钱包常年 ¥0.00），
@@ -680,15 +671,19 @@ export function UtilityScreen({ embedded = false }: { embedded?: boolean } = {})
               <CheckCircle2 size={30} color={colors.green} />
             </View>
             <Text style={styles.resultLabel}>本次消费</Text>
-            <Text style={styles.resultAmount}>¥{lastResult.amount.toFixed(2)}</Text>
+            <Text style={styles.resultAmount}>
+              {lastResult.amount === null ? '费用待确认' : `¥${lastResult.amount.toFixed(2)}`}
+            </Text>
             <Text style={styles.resultSub}>
               使用时长 {formatDuration(lastResult.durationSeconds)}
             </Text>
-            <Text style={styles.resultSub}>
-              {lastResult.fishTime ? `开始时间 ${lastResult.fishTime}` : '已自动从一卡通扣费'}
-            </Text>
+            {lastResult.fishTime ? (
+              <Text style={styles.resultSub}>开始时间 {lastResult.fishTime}</Text>
+            ) : null}
             <Text style={styles.resultNote}>
-              趣智为先用后付，费用会记录到一卡通消费账单中，可在「一卡通校园服务」核对。
+              {lastResult.amount === null
+                ? '设备已关闭，费用稍后会体现在一卡通消费账单中，可在「一卡通校园服务」核对。'
+                : '趣智为先用后付，费用会记录到一卡通消费账单中，可在「一卡通校园服务」核对。'}
             </Text>
             <PressableScale
               onPress={() => {
@@ -737,7 +732,7 @@ function SupplyTimes() {
 }
 
 function useSlotActions(slot: UtilitySlot, onNeedLogin: () => void) {
-  const { qzhq, devices, active, startWater, stopWater } = useUtility()
+  const { qzhq, devices, active, startWater, stopWater, dismissWater } = useUtility()
   const [busy, setBusy] = useState(false)
   const meta = SLOT_META[slot]
   const act = active[slot]
@@ -775,7 +770,9 @@ function useSlotActions(slot: UtilitySlot, onNeedLogin: () => void) {
     ])
   }
 
-  return { busy, act, start, stop }
+  const dismiss = () => dismissWater(slot)
+
+  return { busy, act, start, stop, dismiss }
 }
 
 function WaterPanel({
@@ -802,7 +799,7 @@ function WaterPanel({
   const meta = SLOT_META[slot]
   const device = devices[slot]
   const status = statuses[slot]
-  const { busy, act, start, stop } = useSlotActions(slot, onNeedLogin)
+  const { busy, act, start, stop, dismiss } = useSlotActions(slot, onNeedLogin)
   const [tick, setTick] = useState(0)
 
   useEffect(() => {
@@ -819,7 +816,7 @@ function WaterPanel({
   const pill = device
     ? devicePill(act?.phase, status?.state, status?.message)
     : { label: '未绑定', dot: '#B3AB9B' }
-  const isWorking = act && act.phase !== 'stopping'
+  const isWorking = act !== undefined
   const elapsed = act ? tick - act.startedAt : 0
 
   return (
@@ -864,7 +861,13 @@ function WaterPanel({
         {isWorking ? (
           <View style={styles.activeBox}>
             <Text style={styles.activeLabel}>
-              {act.phase === 'starting' ? '正在开启设备…' : act.phase === 'stopping' ? '正在关闭并结算…' : '正在出水中'}
+              {act.phase === 'starting'
+                ? '正在开启设备…'
+                : act.phase === 'stopping'
+                  ? '正在关闭并结算…'
+                  : act.phase === 'unverified'
+                    ? '状态待确认 · 设备可能仍在出水'
+                    : '正在出水中'}
             </Text>
             <Text style={styles.activeTimer}>{formatClock(elapsed)}</Text>
             <Text style={styles.activeHint}>预扣费 ¥{meta.rate.toFixed(2)} · 停止后按实际用量从一卡通扣费</Text>
@@ -885,6 +888,11 @@ function WaterPanel({
                 {act.phase === 'stopping' ? '正在关闭…' : '停止用水'}
               </Text>
             </PressableScale>
+            {act.phase === 'unverified' ? (
+              <PressableScale onPress={dismiss} style={styles.dismissButton}>
+                <Text style={styles.dismissButtonText}>我已关闭 · 仅结束本机记录</Text>
+              </PressableScale>
+            ) : null}
           </View>
         ) : (
           <View style={styles.deviceActionRow}>
@@ -905,7 +913,7 @@ function WaterPanel({
                 pressed && { opacity: 0.86 },
               ]}
             >
-              {busy || act?.phase === 'starting' ? (
+              {busy ? (
                 <ActivityIndicator size="small" color={colors.onAccent} />
               ) : device ? (
                 <Play size={17} color={colors.onAccent} fill={colors.onAccent} />
@@ -972,7 +980,7 @@ function WaterMiniCard({
   const meta = SLOT_META[slot]
   const device = devices[slot]
   const status = statuses[slot]
-  const { busy, act, start, stop } = useSlotActions(slot, onNeedLogin)
+  const { busy, act, start, stop, dismiss } = useSlotActions(slot, onNeedLogin)
   const [tick, setTick] = useState(0)
 
   useEffect(() => {
@@ -989,7 +997,7 @@ function WaterMiniCard({
   const pill = device
     ? devicePill(act?.phase, status?.state, status?.message)
     : { label: '未绑定', dot: 'rgba(255,255,255,0.65)' }
-  const isWorking = act && act.phase !== 'stopping'
+  const isWorking = act !== undefined
   const elapsed = act ? tick - act.startedAt : 0
 
   return (
@@ -1031,14 +1039,20 @@ function WaterMiniCard({
           <>
             <Text style={styles.miniTimer}>{formatClock(elapsed)}</Text>
             <Text style={styles.miniStateText}>
-              {act.phase === 'starting' ? '正在开启…' : act.phase === 'stopping' ? '正在关闭…' : '接水中'}
+              {act.phase === 'starting'
+                ? '正在开启…'
+                : act.phase === 'stopping'
+                  ? '正在关闭…'
+                  : act.phase === 'unverified'
+                    ? '待确认'
+                    : '接水中'}
             </Text>
             <PressableScale
               onPress={stop}
-              disabled={busy || act.phase !== 'running'}
+              disabled={busy || act.phase === 'starting' || act.phase === 'stopping'}
               style={[
                 styles.miniStopBtn,
-                (busy || act.phase !== 'running') && { opacity: 0.6 },
+                (busy || act.phase === 'starting' || act.phase === 'stopping') && { opacity: 0.6 },
               ]}
             >
               {busy || act.phase === 'stopping' ? (
@@ -1048,6 +1062,14 @@ function WaterMiniCard({
               )}
               <Text style={styles.miniStopText}>停止</Text>
             </PressableScale>
+            {act.phase === 'unverified' ? (
+              <PressableScale
+                onPress={dismiss}
+                style={[styles.miniStopBtn, { backgroundColor: colors.surfaceAlt }]}
+              >
+                <Text style={[styles.miniStopText, { color: colors.muted }]}>我已关闭</Text>
+              </PressableScale>
+            ) : null}
           </>
         ) : (
           <>
@@ -1095,12 +1117,13 @@ function WaterMiniCard({
 }
 
 function devicePill(
-  phase: 'starting' | 'running' | 'stopping' | undefined,
+  phase: 'starting' | 'running' | 'stopping' | 'unverified' | undefined,
   state: 'idle' | 'busy' | 'mine' | 'offline' | 'unknown' | undefined,
   message?: string,
 ): { label: string; dot: string } {
   if (phase === 'starting') return { label: '正在开启', dot: '#C9974E' }
   if (phase === 'stopping') return { label: '正在关闭', dot: '#C9974E' }
+  if (phase === 'unverified') return { label: '状态待确认', dot: '#C9974E' }
   if (phase === 'running') return { label: '正在使用', dot: '#5D8E76' }
   if (state === 'idle') return { label: '空闲', dot: '#5D8E76' }
   if (state === 'busy') return { label: '他人使用中', dot: '#B88245' }
@@ -2416,7 +2439,7 @@ function createStyles(colors: ThemeColors) {
       alignItems: 'center',
       justifyContent: 'center',
     },
-    embeddedOverviewTitle: { fontFamily: 'serif', fontSize: 16, lineHeight: 20, fontWeight: '700' },
+    embeddedOverviewTitle: { fontFamily: 'sans-serif', fontSize: 16, lineHeight: 20, fontWeight: '700' },
     embeddedOverviewSub: { marginTop: 1, fontFamily: 'sans-serif', fontSize: 10.5 },
     embeddedSwitch: {
       height: 32,
@@ -2461,7 +2484,7 @@ function createStyles(colors: ThemeColors) {
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.line,
     },
-    deviceTitle: { color: colors.text, fontFamily: 'serif', fontSize: 16, fontWeight: '700' },
+    deviceTitle: { color: colors.text, fontFamily: 'sans-serif', fontSize: 16, fontWeight: '700' },
     deviceSub: { marginTop: 3, color: colors.muted, fontFamily: 'sans-serif', fontSize: 11 },
     deviceMenuBtn: {
       width: 32,
@@ -2521,6 +2544,15 @@ function createStyles(colors: ThemeColors) {
       backgroundColor: colors.redSoft,
     },
     stopButtonText: { color: colors.red, fontSize: 13.5, fontWeight: '800' },
+    dismissButton: {
+      marginTop: 8,
+      height: 40,
+      borderRadius: 14,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: colors.surfaceAlt,
+    },
+    dismissButtonText: { color: colors.muted, fontSize: 12.5, fontWeight: '700' },
     warnBox: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -2715,7 +2747,7 @@ function createStyles(colors: ThemeColors) {
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.line,
     },
-    miniTitle: { flex: 1, color: colors.text, fontFamily: 'serif', fontSize: 14, fontWeight: '700' },
+    miniTitle: { flex: 1, color: colors.text, fontFamily: 'sans-serif', fontSize: 14, fontWeight: '700' },
     miniPillRow: { marginTop: 9 },
     miniDeviceName: { marginTop: 8, color: colors.text, fontFamily: 'sans-serif-medium', fontSize: 11.5, fontWeight: '700' },
     miniDeviceSub: { marginTop: 2, color: colors.muted, fontFamily: 'sans-serif', fontSize: 9.5 },

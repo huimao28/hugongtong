@@ -310,14 +310,14 @@ function createStyles(colors: ThemeColors) {
   title: {
     color: colors.text,
     fontSize: 21,
-    fontFamily: 'serif',
+    fontFamily: 'sans-serif',
     fontWeight: '800',
   },
   subtitle: {
     marginTop: 3,
     color: colors.muted,
     fontSize: 10,
-    fontFamily: 'serif',
+    fontFamily: 'sans-serif',
   },
   groupTitle: {
     marginTop: 16,
@@ -325,7 +325,7 @@ function createStyles(colors: ThemeColors) {
     marginLeft: 22,
     color: colors.muted,
     fontSize: 10.5,
-    fontFamily: 'serif',
+    fontFamily: 'sans-serif',
     fontWeight: '700',
   },
   card: {
@@ -386,7 +386,7 @@ function createStyles(colors: ThemeColors) {
   accTitle: {
     color: colors.text,
     fontSize: 13,
-    fontFamily: 'serif',
+    fontFamily: 'sans-serif',
     fontWeight: '600',
   },
   accSub: {

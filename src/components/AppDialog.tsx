@@ -411,7 +411,7 @@ function createDialogStyles(colors: ThemeColors) {
       marginTop: 13,
       color: colors.text,
       fontSize: 16,
-      fontFamily: 'serif',
+      fontFamily: 'sans-serif',
       fontWeight: '800',
       textAlign: 'center',
     },
@@ -419,7 +419,7 @@ function createDialogStyles(colors: ThemeColors) {
       marginTop: 4,
       color: colors.subtle,
       fontSize: 9.5,
-      fontFamily: 'serif',
+      fontFamily: 'sans-serif',
       textAlign: 'center',
     },
     message: {

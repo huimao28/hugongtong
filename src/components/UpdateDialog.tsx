@@ -68,7 +68,7 @@ function createStyles(colors: ThemeColors) {
       marginTop: 2,
       color: colors.text,
       fontSize: 17,
-      fontFamily: 'serif',
+      fontFamily: 'sans-serif',
       fontWeight: '800',
     },
     close: {

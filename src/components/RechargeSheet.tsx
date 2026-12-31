@@ -381,7 +381,7 @@ function createStyles(colors: ThemeColors) {
       marginBottom: 8,
       color: colors.text,
       fontSize: 12,
-      fontFamily: 'serif',
+      fontFamily: 'sans-serif',
       fontWeight: '800',
     },
     groupWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },

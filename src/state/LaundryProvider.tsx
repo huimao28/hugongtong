@@ -134,6 +134,7 @@ interface LaundryContextValue {
   shRefreshBalance: () => Promise<void>
   shSearchSites: (query: string) => Promise<S.ShehuitongSite[]>
   shSelectSite: (siteId: number) => Promise<boolean>
+  shUsePurseNum: (purseNum: number) => Promise<boolean>
   shScan: (rawQr: string) => Promise<boolean>
   shStartOrder: () => Promise<void>
   shRefreshOrder: () => Promise<void>
@@ -193,7 +194,7 @@ export function LaundryProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false
     ;(async () => {
-      const [storedProvider, storedUjing, storedSh, storedUState, storedShState, storedDevices] =
+      const [storedProvider, storedUjing, storedSh, storedUState, storedShState, storedDevices, storedShDiag] =
         await Promise.all([
           AsyncStorage.getItem(PROVIDER_KEY),
           U.loadUjingSession(),
@@ -201,8 +202,10 @@ export function LaundryProvider({ children }: { children: ReactNode }) {
           AsyncStorage.getItem(UJING_STATE_KEY),
           AsyncStorage.getItem(SH_STATE_KEY),
           AsyncStorage.getItem(DEVICES_KEY),
+          S.loadShehuitongDiagnostics(),
         ])
       if (cancelled) return
+      if (storedShDiag) setShDiagnostics(storedShDiag)
       if (storedDevices) {
         try {
           const parsed = JSON.parse(storedDevices) as SavedLaundryDevice[]
@@ -578,10 +581,19 @@ export function LaundryProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const handleShFailure = useCallback(
-    async (err: unknown, fallback: string) => {
+    async (err: unknown, fallback: string, session?: S.ShehuitongSession) => {
       if (err instanceof S.ShehuitongError && err.authInvalid) {
-        await clearShState(err.message || '社慧通登录已过期，请重新登录。')
-        return err.message || '社慧通登录已过期，请重新登录。'
+        // 旧会话的在途请求迟到的 401：如果本机已经换成新登录态（Cookie 变了），不要清掉新会话
+        const base = err.message || '社慧通登录已过期，请重新登录。'
+        const detail = err.step && !base.includes(err.step) ? `${base}（${err.step}）` : base
+        const current = shSessionRef.current
+        const stale = Boolean(
+          session &&
+            current &&
+            JSON.stringify(current.cookies) !== JSON.stringify(session.cookies),
+        )
+        if (!stale) await clearShState(detail)
+        return detail
       }
       return errorMessage(err, fallback)
     },
@@ -641,8 +653,9 @@ export function LaundryProvider({ children }: { children: ReactNode }) {
     try {
       await S.resolveShehuitongSitePurse(session)
       await commitShSession(session)
+      setShDiagnostics(S.getShehuitongDiagnosticsText() || null)
     } catch (err) {
-      setShError(await handleShFailure(err, '刷新钱包余额失败，请稍后重试。'))
+      setShError(await handleShFailure(err, '刷新钱包余额失败，请稍后重试。', session))
       setShDiagnostics(S.getShehuitongDiagnosticsText() || null)
     } finally {
       setShBusy(null)
@@ -681,13 +694,39 @@ export function LaundryProvider({ children }: { children: ReactNode }) {
         }
         return true
       } catch (err) {
-        setShError(await handleShFailure(err, '选择网点失败，请稍后重试。'))
+        setShError(await handleShFailure(err, '选择网点失败，请稍后重试。', session))
         return false
       } finally {
         setShBusy(null)
       }
     },
     [commitShSession, handleShFailure],
+  )
+
+  const shUsePurseNum = useCallback(
+    async (purseNum: number): Promise<boolean> => {
+      const session = shSessionRef.current
+      if (!session) {
+        setShError('请先登录社慧通账号。')
+        return false
+      }
+      setShBusy('site')
+      setShError(null)
+      try {
+        const result = await S.selectShehuitongPurseByNum(session, purseNum)
+        if (!result.ok) {
+          setShError(result.message || '选择钱包失败')
+          setShDiagnostics(S.getShehuitongDiagnosticsText() || null)
+          return false
+        }
+        await commitShSession(session)
+        setShDiagnostics(S.getShehuitongDiagnosticsText() || null)
+        return true
+      } finally {
+        setShBusy(null)
+      }
+    },
+    [commitShSession],
   )
 
   const shScan = useCallback(
@@ -732,7 +771,7 @@ export function LaundryProvider({ children }: { children: ReactNode }) {
         else if (!quote.active && quote.notice) setShError(quote.notice)
         return true
       } catch (err) {
-        setShError(await handleShFailure(err, '社慧通设备二维码识别失败，请重试。'))
+        setShError(await handleShFailure(err, '社慧通设备二维码识别失败，请重试。', session))
         return false
       } finally {
         setShBusy(null)
@@ -777,7 +816,7 @@ export function LaundryProvider({ children }: { children: ReactNode }) {
       await S.refreshShehuitongPurse(session).catch(() => null)
       await commitShSession(session)
     } catch (err) {
-      setShError(await handleShFailure(err, '刷新订单失败，请稍后重试。'))
+      setShError(await handleShFailure(err, '刷新订单失败，请稍后重试。', session))
     } finally {
       setShBusy(null)
     }
@@ -829,7 +868,7 @@ export function LaundryProvider({ children }: { children: ReactNode }) {
         await shRefreshWashStatusInternal(session, created.serial).catch(() => null)
       }
     } catch (err) {
-      setShError(await handleShFailure(err, '下单失败，请检查钱包余额后重试。'))
+      setShError(await handleShFailure(err, '下单失败，请检查钱包余额后重试。', session))
     } finally {
       setShBusy(null)
     }
@@ -874,7 +913,7 @@ export function LaundryProvider({ children }: { children: ReactNode }) {
         await S.controlShehuitongOrder(session, order.serial, act)
         await shAfterOrderMutation(session, order.serial)
       } catch (err) {
-        setShError(await handleShFailure(err, '设备控制失败，请稍后刷新订单重试。'))
+        setShError(await handleShFailure(err, '设备控制失败，请稍后刷新订单重试。', session))
       } finally {
         setShBusy(null)
       }
@@ -898,7 +937,7 @@ export function LaundryProvider({ children }: { children: ReactNode }) {
       }
       await shAfterOrderMutation(session, order.serial)
     } catch (err) {
-      setShError(await handleShFailure(err, '开始清洗失败，请稍后刷新订单重试。'))
+      setShError(await handleShFailure(err, '开始清洗失败，请稍后刷新订单重试。', session))
     } finally {
       setShBusy(null)
     }
@@ -920,7 +959,7 @@ export function LaundryProvider({ children }: { children: ReactNode }) {
       }
       await shAfterOrderMutation(session, order.serial)
     } catch (err) {
-      setShError(await handleShFailure(err, '停止清洗失败，请稍后刷新订单重试。'))
+      setShError(await handleShFailure(err, '停止清洗失败，请稍后刷新订单重试。', session))
     } finally {
       setShBusy(null)
     }
@@ -1214,6 +1253,7 @@ export function LaundryProvider({ children }: { children: ReactNode }) {
       shRefreshBalance,
       shSearchSites,
       shSelectSite,
+      shUsePurseNum,
       shScan,
       shStartOrder,
       shRefreshOrder,
@@ -1269,6 +1309,7 @@ export function LaundryProvider({ children }: { children: ReactNode }) {
       shRefreshBalance,
       shSearchSites,
       shSelectSite,
+      shUsePurseNum,
       shScan,
       shStartOrder,
       shRefreshOrder,

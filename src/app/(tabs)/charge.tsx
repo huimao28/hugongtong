@@ -3074,7 +3074,7 @@ function createStyles(colors: ThemeColors) {
       alignItems: 'center',
       justifyContent: 'center',
     },
-    embeddedTitle: { fontFamily: 'serif', fontSize: 16, lineHeight: 20, fontWeight: '700' },
+    embeddedTitle: { fontFamily: 'sans-serif', fontSize: 16, lineHeight: 20, fontWeight: '700' },
     embeddedSub: { marginTop: 1, fontFamily: 'sans-serif', fontSize: 10.5 },
     embeddedSwitch: {
       height: 32,
@@ -3117,7 +3117,7 @@ function createStyles(colors: ThemeColors) {
       justifyContent: 'center',
       backgroundColor: colors.greenSoft,
     },
-    loginTitle: { marginTop: 10, color: colors.text, fontFamily: 'serif', fontSize: 17, fontWeight: '700' },
+    loginTitle: { marginTop: 10, color: colors.text, fontFamily: 'sans-serif', fontSize: 17, fontWeight: '700' },
     loginText: {
       marginTop: 6,
       color: colors.muted,
@@ -3275,7 +3275,7 @@ function createStyles(colors: ThemeColors) {
     chartTitle: {
       color: colors.text,
       fontSize: 11.5,
-      fontFamily: 'serif',
+      fontFamily: 'sans-serif',
       fontWeight: '800',
     },
     chartLive: {

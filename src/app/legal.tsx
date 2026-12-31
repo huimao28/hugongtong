@@ -200,7 +200,7 @@ function createStyles(colors: ThemeColors) {
     sectionTitle: {
       color: colors.text,
       fontSize: 12.5,
-      fontFamily: 'serif',
+      fontFamily: 'sans-serif',
       fontWeight: '800',
       lineHeight: 19,
       marginBottom: 6,

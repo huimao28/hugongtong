@@ -6,7 +6,6 @@ import Animated, { FadeIn, FadeOut } from 'react-native-reanimated'
 import {
   Bookmark,
   ChevronDown,
-  ChevronRight,
   ChevronUp,
   LayoutGrid,
   Library,
@@ -24,12 +23,14 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { appAlert } from '../../components/AppDialog'
 import {
-  GlassSegmented,
-  GlassSurface,
-  PaperLedger,
-  PaperPageHeader,
-  PaperSectionHeader,
-} from '../../components/PaperUI'
+  Card,
+  Chip,
+  IconTile,
+  ListRow,
+  RoundButton,
+  SectionHeader,
+} from '../../components/CleanUI'
+import { GlassSegmented, PaperPageHeader } from '../../components/PaperUI'
 import { TabBlurTarget } from '../../components/TabBlurTarget'
 import { PressableScale } from '../../components/PressableScale'
 import { Sheet } from '../../components/ui'
@@ -47,14 +48,8 @@ import { EHALL_JW_SSO_URL } from '../../services/jwxt'
 import { LIBRARY_APPS, readLibraryLogin } from '../../services/library'
 import { useTheme } from '../../state/ThemeProvider'
 import { useUtility } from '../../state/UtilityProvider'
-import type { ThemeColors } from '../../theme'
-import {
-  PAPER_BODY_FONT,
-  PAPER_LABEL_FONT,
-  PAPER_RADIUS,
-  PAPER_SERIF_FONT,
-  PAPER_SPACE,
-} from '../../theme/paper'
+import type { ThemeColors, ThemeMode } from '../../theme'
+import { CLEAN_FONT, toneForIndex } from '../../theme/clean'
 
 type ServiceTab = 'ehall' | 'library'
 
@@ -91,7 +86,7 @@ function openWeb(url: string, title: string, options?: { geo?: boolean }) {
 
 function ServicesScreen() {
   const { colors, mode } = useTheme()
-  const styles = useStyles()
+  const styles = useStyles(colors, mode)
   const insets = useSafeAreaInsets()
   const { hbeu, ehallLogged } = useUtility()
   const unifiedLogged = ehallLogged || Boolean(hbeu)
@@ -308,49 +303,29 @@ function ServicesScreen() {
       )
     }
     return apps.map((app, index) => {
-      const Icon = app.icon
       const needsLogin =
         app.requiresLogin && (app.category === '图书馆' ? !libraryLogged : !unifiedLogged)
       return (
-        <PressableScale
+        <ListRow
           key={app.id}
-          scaleTo={0.985}
+          icon={app.icon}
+          tone={toneForIndex(index)}
+          title={app.name}
+          subtitle={app.desc}
+          right={needsLogin ? <Chip label="需登录" tone="act" /> : undefined}
+          showChevron={!needsLogin}
+          last={index === apps.length - 1}
           onPress={() => launch(app)}
-          style={[
-            styles.dirRow,
-            index === apps.length - 1 && styles.dirRowLast,
-            { borderBottomColor: colors.line },
-          ]}
-        >
-          <View style={[styles.dirIcon, { backgroundColor: colors.surfaceAlt, borderColor: colors.line }]}>
-            <Icon size={17} color={colors.indigo} strokeWidth={2.05} />
-          </View>
-          <View style={styles.dirMain}>
-            <View style={styles.dirTitleRow}>
-              <Text style={[styles.dirTitle, { color: colors.text }]} numberOfLines={1}>
-                {app.name}
-              </Text>
-              {needsLogin ? (
-                <View style={[styles.loginBadge, { backgroundColor: colors.indigoSoft }]}>
-                  <Text style={[styles.loginBadgeText, { color: colors.indigo }]}>需登录</Text>
-                </View>
-              ) : null}
-            </View>
-            <Text style={[styles.dirSub, { color: colors.muted }]} numberOfLines={1}>
-              {app.desc}
-            </Text>
-          </View>
-          <ChevronRight size={15} color={colors.subtle} />
-        </PressableScale>
+        />
       )
     })
   }
 
   return (
-    <View style={[styles.root, { backgroundColor: 'transparent' }]}>
+    <View style={styles.root}>
       <StatusBar style={mode === 'dark' ? 'light' : 'dark'} />
       <ScrollView
-        contentContainerStyle={{ paddingBottom: insets.bottom + 100 }}
+        contentContainerStyle={{ paddingBottom: insets.bottom + 104 }}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
@@ -358,16 +333,11 @@ function ServicesScreen() {
           <PaperPageHeader
             micro={`校园黄页 · ${totalServices} 项`}
             title="服务"
-            subtitle="按类别找服务，常用的排在前面"
-            right={
-              <GlassSurface blur={false} style={styles.headGlass} contentStyle={styles.headGlassContent}>
-                <Bookmark size={20} color={colors.indigo} />
-              </GlassSurface>
-            }
+            right={<RoundButton icon={Bookmark} />}
           />
 
-          <GlassSurface style={styles.searchShell} contentStyle={styles.searchContent} intensity={18}>
-            <Search size={17} color={colors.muted} />
+          <View style={[styles.searchCard, { backgroundColor: colors.surface }]}>
+            <Search size={18} color={colors.subtle} />
             <TextInput
               value={query}
               onChangeText={setQuery}
@@ -381,7 +351,7 @@ function ServicesScreen() {
                 <Text style={[styles.clearText, { color: colors.indigo }]}>清除</Text>
               </PressableScale>
             ) : null}
-          </GlassSurface>
+          </View>
 
           <GlassSegmented
             options={[
@@ -390,84 +360,86 @@ function ServicesScreen() {
             ]}
             value={tab}
             onChange={setTab}
-            style={{ marginTop: 12 }}
+            style={styles.segment}
           />
 
           {tab === 'ehall' ? (
             <>
-              <PaperSectionHeader title="常用" note="长按可调整" />
-              <View style={styles.quickGrid}>
-                {frequentApps.map((app) => {
-                  const Icon = app.icon
-                  return (
+              <SectionHeader title="常用" note="编辑" onPress={() => setFrequentSheetOpen(true)} />
+              <Card style={styles.freqCard}>
+                <View style={styles.freqGrid}>
+                  {frequentApps.map((app, index) => (
                     <PressableScale
                       key={app.id}
                       onPress={() => launch(app)}
                       onLongPress={() => setFrequentSheetOpen(true)}
                       delayLongPress={320}
                       scaleTo={0.93}
-                      style={styles.quickItem}
+                      style={styles.freqItem}
                     >
-                      <View style={[styles.quickIcon, { borderColor: colors.line, backgroundColor: colors.surface }]}>
-                        <Icon size={18} color={colors.indigo} />
-                      </View>
-                      <Text style={[styles.quickLabel, { color: colors.text }]} numberOfLines={1}>
+                      <IconTile
+                        icon={app.icon}
+                        tone={toneForIndex(index)}
+                        size={44}
+                        iconSize={20}
+                      />
+                      <Text style={[styles.freqLabel, { color: colors.text }]} numberOfLines={1}>
                         {app.name}
                       </Text>
                     </PressableScale>
-                  )
-                })}
-              </View>
+                  ))}
+                </View>
+              </Card>
 
               {query ? (
                 <>
-                  <PaperSectionHeader title="搜索结果" note={`${filteredEhall.length} 项`} />
-                  <PaperLedger>{renderDirectoryRows(filteredEhall)}</PaperLedger>
+                  <SectionHeader title="搜索结果" note={`${filteredEhall.length} 项`} noteMuted />
+                  <Card style={styles.listCard}>{renderDirectoryRows(filteredEhall)}</Card>
                 </>
               ) : (
                 <>
-                  <PaperSectionHeader title="学习与教务" note={`${learningApps.length} 个入口`} />
-                  <PaperLedger>{renderDirectoryRows(learningApps)}</PaperLedger>
-                  <PaperSectionHeader title="校园生活" note={`${lifeApps.length} 个入口`} />
-                  <PaperLedger>{renderDirectoryRows(lifeApps)}</PaperLedger>
-                  <PaperSectionHeader title="办事与信息" note={`${serviceGroupApps.length} 个入口`} />
-                  <PaperLedger>{renderDirectoryRows(serviceGroupApps)}</PaperLedger>
+                  <SectionHeader title="学习与教务" note={`${learningApps.length} 项`} noteMuted />
+                  <Card style={styles.listCard}>{renderDirectoryRows(learningApps)}</Card>
+                  <SectionHeader title="校园生活" note={`${lifeApps.length} 项`} noteMuted />
+                  <Card style={styles.listCard}>{renderDirectoryRows(lifeApps)}</Card>
+                  <SectionHeader title="办事与信息" note={`${serviceGroupApps.length} 项`} noteMuted />
+                  <Card style={styles.listCard}>{renderDirectoryRows(serviceGroupApps)}</Card>
                 </>
               )}
 
-              <PaperSectionHeader title="更多校内服务" note={`${EXTRA_SERVICE_APPS.length} 项`} />
-              <PaperLedger>{renderDirectoryRows(EXTRA_SERVICE_APPS)}</PaperLedger>
+              <SectionHeader title="更多校内服务" note={`${EXTRA_SERVICE_APPS.length} 项`} noteMuted />
+              <Card style={styles.listCard}>{renderDirectoryRows(EXTRA_SERVICE_APPS)}</Card>
 
-              <PaperSectionHeader title="一卡通校园服务" note={`${serviceApps.length} 项`} />
-              <PaperLedger>
+              <SectionHeader title="一卡通校园服务" note={`${serviceApps.length} 项`} noteMuted />
+              <Card style={styles.listCard}>
                 <PressableScale
-                  scaleTo={0.985}
+                  scaleTo={0.99}
                   onPress={() => setShowHbeu((value) => !value)}
-                  style={[styles.collapseRow, { borderBottomColor: colors.line }]}
+                  style={[
+                    styles.collapseRow,
+                    !showHbeu && { borderBottomWidth: 0 },
+                    { borderBottomColor: colors.line },
+                  ]}
                 >
-                  <View style={[styles.dirIcon, { backgroundColor: colors.surfaceAlt, borderColor: colors.line }]}>
-                    <LayoutGrid size={17} color={colors.indigo} />
-                  </View>
-                  <View style={styles.dirMain}>
-                    <Text style={[styles.dirTitle, { color: colors.text }]}>卡包 · 账单 · 日程</Text>
-                    <Text style={[styles.dirSub, { color: colors.muted }]}>
+                  <IconTile icon={LayoutGrid} tone="neutral" size={38} iconSize={18} />
+                  <View style={styles.collapseMain}>
+                    <Text style={[styles.collapseTitle, { color: colors.text }]}>卡包 · 账单 · 日程</Text>
+                    <Text style={[styles.collapseSub, { color: colors.muted }]}>
                       动态读取学校一卡通服务
                     </Text>
                   </View>
                   {appsLoading ? (
                     <ActivityIndicator size="small" color={colors.indigo} />
-                  ) : showHbeu ? (
-                    <ChevronUp size={17} color={colors.muted} />
                   ) : (
-                    <ChevronDown size={17} color={colors.muted} />
+                    <ChevronDown
+                      size={18}
+                      color={colors.subtle}
+                      style={{ transform: [{ rotate: showHbeu ? '180deg' : '0deg' }] }}
+                    />
                   )}
                 </PressableScale>
                 {showHbeu ? (
-                  <Animated.View
-                    entering={FadeIn.duration(170)}
-                    exiting={FadeOut.duration(120)}
-                    style={{ backgroundColor: colors.surfaceAlt }}
-                  >
+                  <Animated.View entering={FadeIn.duration(170)} exiting={FadeOut.duration(120)}>
                     {serviceApps.length ? (
                       renderDirectoryRows(serviceApps)
                     ) : (
@@ -479,67 +451,59 @@ function ServicesScreen() {
                     )}
                   </Animated.View>
                 ) : null}
-              </PaperLedger>
+              </Card>
 
-              <PaperSectionHeader title="电脑版网站" note={`${DESKTOP_SERVICE_APPS.length} 项`} />
-              <PaperLedger>
+              <SectionHeader title="电脑版网站" note={`${DESKTOP_SERVICE_APPS.length} 项`} noteMuted />
+              <Card style={styles.listCard}>
                 <PressableScale
-                  scaleTo={0.985}
+                  scaleTo={0.99}
                   onPress={() => setShowDesktop((value) => !value)}
-                  style={styles.collapseRow}
+                  style={[
+                    styles.collapseRow,
+                    !showDesktop && { borderBottomWidth: 0 },
+                    { borderBottomColor: colors.line },
+                  ]}
                 >
-                  <View style={[styles.dirIcon, { backgroundColor: colors.surfaceAlt, borderColor: colors.line }]}>
-                    <Monitor size={17} color={colors.indigo} />
+                  <IconTile icon={Monitor} tone="neutral" size={38} iconSize={18} />
+                  <View style={styles.collapseMain}>
+                    <Text style={[styles.collapseTitle, { color: colors.text }]}>其他校内网站</Text>
+                    <Text style={[styles.collapseSub, { color: colors.muted }]}>手机显示可能不完整</Text>
                   </View>
-                  <View style={styles.dirMain}>
-                    <Text style={[styles.dirTitle, { color: colors.text }]}>其他校内网站</Text>
-                    <Text style={[styles.dirSub, { color: colors.muted }]}>手机显示可能不完整</Text>
-                  </View>
-                  {showDesktop ? (
-                    <ChevronUp size={17} color={colors.muted} />
-                  ) : (
-                    <ChevronDown size={17} color={colors.muted} />
-                  )}
+                  <ChevronDown
+                    size={18}
+                    color={colors.subtle}
+                    style={{ transform: [{ rotate: showDesktop ? '180deg' : '0deg' }] }}
+                  />
                 </PressableScale>
                 {showDesktop ? (
-                  <Animated.View
-                    entering={FadeIn.duration(170)}
-                    exiting={FadeOut.duration(120)}
-                    style={{ backgroundColor: colors.surfaceAlt }}
-                  >
+                  <Animated.View entering={FadeIn.duration(170)} exiting={FadeOut.duration(120)}>
                     {renderDirectoryRows(DESKTOP_SERVICE_APPS)}
                   </Animated.View>
                 ) : null}
-              </PaperLedger>
+              </Card>
             </>
           ) : (
             <>
               {!libraryLogged ? (
-                <PressableScale
-                  scaleTo={0.985}
-                  onPress={() => router.push('/library-login')}
-                  style={[
-                    styles.libraryLogin,
-                    { backgroundColor: colors.surface, borderColor: colors.line },
-                  ]}
-                >
-                  <View style={[styles.dirIcon, { backgroundColor: colors.indigoSoft, borderColor: colors.line }]}>
-                    <Library size={18} color={colors.indigo} />
-                  </View>
-                  <View style={styles.dirMain}>
-                    <Text style={[styles.dirTitle, { color: colors.text }]}>登录图书馆</Text>
-                    <Text style={[styles.dirSub, { color: colors.muted }]} numberOfLines={2}>
-                      使用学校统一身份认证登录一次，即可使用全部图书馆应用
-                    </Text>
-                  </View>
-                  <ChevronRight size={15} color={colors.indigo} />
-                </PressableScale>
+                <Card style={[styles.listCard, styles.libraryCard]}>
+                  <ListRow
+                    icon={Library}
+                    tone="blue"
+                    title="登录图书馆"
+                    subtitle="统一身份认证登录一次，即可使用全部图书馆应用"
+                    right={<Chip label="去登录" tone="act" />}
+                    last
+                    onPress={() => router.push('/library-login')}
+                  />
+                </Card>
               ) : null}
-              <PaperSectionHeader
+              <SectionHeader
                 title="图书馆 · 全部应用"
                 note={`${filteredLibrary.length} 项`}
+                noteMuted
+                style={styles.librarySection}
               />
-              <PaperLedger>{renderDirectoryRows(filteredLibrary)}</PaperLedger>
+              <Card style={styles.listCard}>{renderDirectoryRows(filteredLibrary)}</Card>
             </>
           )}
         </View>
@@ -551,53 +515,52 @@ function ServicesScreen() {
         title="调整常用服务"
         subtitle={`最多 ${MAX_FREQUENT} 个 · 用上下按钮调整顺序`}
       >
-        {frequentApps.map((app, index) => {
-          const Icon = app.icon
-          return (
-            <View key={app.id} style={[styles.freqRow, { borderBottomColor: colors.line }]}>
-              <View style={[styles.freqIcon, { backgroundColor: colors.surfaceAlt }]}>
-                <Icon size={15} color={colors.indigo} />
-              </View>
-              <Text style={[styles.freqName, { color: colors.text }]} numberOfLines={1}>
-                {app.name}
+        {frequentApps.map((app, index) => (
+          <View key={app.id} style={[styles.freqRow, { borderBottomColor: colors.line }]}>
+            <IconTile icon={app.icon} tone={toneForIndex(index)} size={38} iconSize={17} />
+            <Text style={[styles.freqRowName, { color: colors.text }]} numberOfLines={1}>
+              {app.name}
+            </Text>
+            <PressableScale
+              onPress={() => moveFrequent(app.id, -1)}
+              disabled={index === 0}
+              style={styles.freqBtn}
+              accessibilityLabel="上移"
+            >
+              <ChevronUp size={17} color={index === 0 ? colors.subtle : colors.indigo} />
+            </PressableScale>
+            <PressableScale
+              onPress={() => moveFrequent(app.id, 1)}
+              disabled={index === frequentApps.length - 1}
+              style={styles.freqBtn}
+              accessibilityLabel="下移"
+            >
+              <ChevronDown
+                size={17}
+                color={index === frequentApps.length - 1 ? colors.subtle : colors.indigo}
+              />
+            </PressableScale>
+            <PressableScale
+              onPress={() => removeFrequent(app.id)}
+              disabled={frequentApps.length <= 1}
+              style={styles.freqRemove}
+            >
+              <Text
+                style={[
+                  styles.freqRemoveText,
+                  { color: colors.muted, opacity: frequentApps.length <= 1 ? 0.4 : 1 },
+                ]}
+              >
+                移除
               </Text>
-              <PressableScale
-                onPress={() => moveFrequent(app.id, -1)}
-                disabled={index === 0}
-                style={styles.freqBtn}
-                accessibilityLabel="上移"
-              >
-                <ChevronUp size={16} color={index === 0 ? colors.subtle : colors.indigo} />
-              </PressableScale>
-              <PressableScale
-                onPress={() => moveFrequent(app.id, 1)}
-                disabled={index === frequentApps.length - 1}
-                style={styles.freqBtn}
-                accessibilityLabel="下移"
-              >
-                <ChevronDown
-                  size={16}
-                  color={
-                    index === frequentApps.length - 1 ? colors.subtle : colors.indigo
-                  }
-                />
-              </PressableScale>
-              <PressableScale
-                onPress={() => removeFrequent(app.id)}
-                disabled={frequentApps.length <= 1}
-                style={styles.freqRemove}
-              >
-                <Text style={[styles.freqRemoveText, { color: colors.muted }]}>移除</Text>
-              </PressableScale>
-            </View>
-          )
-        })}
+            </PressableScale>
+          </View>
+        ))}
 
         {frequentExtraApps.length ? (
           <>
             <Text style={[styles.freqSubTitle, { color: colors.muted }]}>添加常用</Text>
-            {frequentExtraApps.map((app) => {
-              const Icon = app.icon
+            {frequentExtraApps.map((app, index) => {
               const full = frequentIds.length >= MAX_FREQUENT
               return (
                 <PressableScale
@@ -610,10 +573,8 @@ function ServicesScreen() {
                     { borderBottomColor: colors.line, opacity: full ? 0.45 : 1 },
                   ]}
                 >
-                  <View style={[styles.freqIcon, { backgroundColor: colors.surfaceAlt }]}>
-                    <Icon size={15} color={colors.indigo} />
-                  </View>
-                  <Text style={[styles.freqName, { color: colors.text }]} numberOfLines={1}>
+                  <IconTile icon={app.icon} tone={toneForIndex(index)} size={38} iconSize={17} />
+                  <Text style={[styles.freqRowName, { color: colors.text }]} numberOfLines={1}>
                     {app.name}
                   </Text>
                   <Text style={[styles.freqAddText, { color: colors.indigo }]}>添加</Text>
@@ -631,111 +592,101 @@ function ServicesScreen() {
   )
 }
 
-function createStyles(colors: ThemeColors) {
+function createStyles(colors: ThemeColors, mode: ThemeMode) {
   return StyleSheet.create({
     root: { flex: 1 },
-    freqRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 10,
-      paddingVertical: 9,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-    },
-    freqIcon: {
-      width: 30,
-      height: 30,
-      borderRadius: 10,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    freqName: { flex: 1, minWidth: 0, fontFamily: PAPER_LABEL_FONT, fontSize: 13, fontWeight: '600' },
-    freqBtn: { width: 30, height: 30, alignItems: 'center', justifyContent: 'center' },
-    freqRemove: { paddingHorizontal: 8, paddingVertical: 6 },
-    freqRemoveText: { fontFamily: PAPER_LABEL_FONT, fontSize: 11.5, fontWeight: '600' },
-    freqSubTitle: {
+    content: { paddingHorizontal: 16 },
+    searchCard: {
       marginTop: 14,
-      marginBottom: 4,
-      fontFamily: PAPER_LABEL_FONT,
-      fontSize: 11.5,
-      fontWeight: '700',
-    },
-    freqAddText: { fontFamily: PAPER_LABEL_FONT, fontSize: 12, fontWeight: '700' },
-    freqReset: { alignItems: 'center', paddingVertical: 12, marginTop: 8 },
-    freqResetText: { fontFamily: PAPER_LABEL_FONT, fontSize: 12, fontWeight: '600' },
-    content: { paddingHorizontal: PAPER_SPACE.lg },
-    headGlass: { marginTop: 8, width: 40, height: 40, borderRadius: 20 },
-    headGlassContent: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-    searchShell: { marginTop: PAPER_SPACE.md, borderRadius: PAPER_RADIUS.md },
-    searchContent: {
-      height: 44,
-      paddingHorizontal: 12,
+      height: 46,
+      borderRadius: 16,
+      paddingHorizontal: 14,
       flexDirection: 'row',
       alignItems: 'center',
       gap: 8,
+      boxShadow:
+        mode === 'dark'
+          ? '0px 8px 22px rgba(0,0,0,0.32)'
+          : '0px 6px 20px rgba(23,43,77,0.07)',
     },
-    searchInput: { flex: 1, minWidth: 0, padding: 0, fontFamily: PAPER_BODY_FONT, fontSize: 13.5, fontWeight: '500' },
-    clearText: { fontFamily: PAPER_LABEL_FONT, fontSize: 11.5, fontWeight: '700' },
-    quickGrid: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 12 },
-    quickItem: { width: '25%', alignItems: 'center', gap: 6, paddingVertical: 2 },
-    quickIcon: {
-      width: 38,
-      height: 38,
-      borderRadius: 14,
-      borderWidth: 1,
-      alignItems: 'center',
-      justifyContent: 'center',
+    searchInput: {
+      flex: 1,
+      minWidth: 0,
+      padding: 0,
+      fontFamily: CLEAN_FONT.body,
+      fontSize: 14.5,
+      fontWeight: '500',
     },
-    quickLabel: { maxWidth: 78, fontFamily: PAPER_LABEL_FONT, fontSize: 11, lineHeight: 14, fontWeight: '600', textAlign: 'center' },
-    dirRow: {
-      minHeight: 56,
-      paddingHorizontal: 12,
-      paddingVertical: 10,
+    clearText: { fontFamily: CLEAN_FONT.medium, fontSize: 13, fontWeight: '600' },
+    segment: { marginTop: 12 },
+    freqCard: { paddingTop: 14, paddingBottom: 8, paddingHorizontal: 8 },
+    freqGrid: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 12 },
+    freqItem: { width: '25%', alignItems: 'center', gap: 6, paddingVertical: 2 },
+    freqLabel: {
+      maxWidth: 80,
+      fontFamily: CLEAN_FONT.body,
+      fontSize: 12,
+      lineHeight: 16,
+      fontWeight: '500',
+      textAlign: 'center',
+    },
+    listCard: { paddingHorizontal: 14, paddingVertical: 4 },
+    libraryCard: { marginTop: 16 },
+    librarySection: { marginTop: 4 },
+    collapseRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 10,
+      gap: 12,
+      paddingVertical: 9,
       borderBottomWidth: StyleSheet.hairlineWidth,
     },
-    dirRowLast: { borderBottomWidth: 0 },
-    dirIcon: {
-      width: 36,
-      height: 36,
-      borderRadius: 12,
-      borderWidth: StyleSheet.hairlineWidth,
-      alignItems: 'center',
-      justifyContent: 'center',
-      flexShrink: 0,
+    collapseMain: { flex: 1, minWidth: 0 },
+    collapseTitle: {
+      fontFamily: CLEAN_FONT.medium,
+      fontSize: 15,
+      lineHeight: 20,
+      fontWeight: '600',
     },
-    dirMain: { flex: 1, minWidth: 0 },
-    dirTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-    dirTitle: { fontFamily: PAPER_SERIF_FONT, fontSize: 14.5, lineHeight: 19, fontWeight: '700' },
-    dirSub: { marginTop: 2, fontFamily: PAPER_BODY_FONT, fontSize: 11.5, lineHeight: 15 },
-    loginBadge: { paddingHorizontal: 6, paddingVertical: 1, borderRadius: 999 },
-    loginBadgeText: { fontFamily: PAPER_LABEL_FONT, fontSize: 10, fontWeight: '700' },
+    collapseSub: {
+      marginTop: 1,
+      fontFamily: CLEAN_FONT.body,
+      fontSize: 12.5,
+      lineHeight: 17,
+    },
     emptyBox: { paddingVertical: 22, alignItems: 'center' },
-    emptyText: { fontFamily: PAPER_BODY_FONT, fontSize: 12 },
-    collapseRow: {
-      minHeight: 56,
-      paddingHorizontal: 12,
-      paddingVertical: 10,
+    emptyText: { fontFamily: CLEAN_FONT.body, fontSize: 13 },
+    freqRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 10,
+      gap: 12,
+      paddingVertical: 9,
+      borderBottomWidth: StyleSheet.hairlineWidth,
     },
-    libraryLogin: {
-      marginTop: PAPER_SPACE.md,
-      padding: 12,
-      borderRadius: PAPER_RADIUS.md,
-      borderWidth: 1,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 10,
+    freqRowName: {
+      flex: 1,
+      minWidth: 0,
+      fontFamily: CLEAN_FONT.medium,
+      fontSize: 15,
+      fontWeight: '600',
     },
+    freqBtn: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
+    freqRemove: { paddingHorizontal: 6, paddingVertical: 6 },
+    freqRemoveText: { fontFamily: CLEAN_FONT.medium, fontSize: 13, fontWeight: '600' },
+    freqSubTitle: {
+      marginTop: 16,
+      marginBottom: 4,
+      fontFamily: CLEAN_FONT.medium,
+      fontSize: 13,
+      fontWeight: '600',
+    },
+    freqAddText: { fontFamily: CLEAN_FONT.medium, fontSize: 13, fontWeight: '700' },
+    freqReset: { alignItems: 'center', paddingVertical: 14, marginTop: 6 },
+    freqResetText: { fontFamily: CLEAN_FONT.medium, fontSize: 13.5, fontWeight: '600' },
   })
 }
 
-function useStyles() {
-  const { colors } = useTheme()
-  return useMemo(() => createStyles(colors), [colors])
+function useStyles(colors: ThemeColors, mode: ThemeMode) {
+  return useMemo(() => createStyles(colors, mode), [colors, mode])
 }
 
 const ServicesScreenMemo = memo(ServicesScreen)

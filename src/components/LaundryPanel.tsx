@@ -392,6 +392,7 @@ function LaundryDeviceHome({
     : Boolean(L.shOrder && shehuitongOrderActive(L.shOrder.stateId))
   const [now, setNow] = useState(() => Date.now())
   const [siteSheetOpen, setSiteSheetOpen] = useState(false)
+  const [purseNo, setPurseNo] = useState('')
 
   useEffect(() => {
     if (!hasRunning) return undefined
@@ -484,17 +485,24 @@ function LaundryDeviceHome({
       ) : null}
 
       {error ? <ErrorBox message={error} /> : null}
-      {error && !isUjing && L.shDiagnostics ? (
-        <PressableScale
-          onPress={() => {
-            void Clipboard.setStringAsync(L.shDiagnostics ?? '')
-              .then(() => showToast('诊断信息已复制，发给作者即可定位'))
-              .catch(() => showToast('复制失败'))
-          }}
-          style={[styles.diagCopyBtn, { borderColor: colors.line }]}
-        >
-          <Text style={styles.diagCopyText}>复制诊断信息（帮作者定位「未知登录」）</Text>
-        </PressableScale>
+      {!isUjing && (error || !L.shSession?.purse) && L.shDiagnostics ? (
+        <>
+          <PressableScale
+            onPress={() => {
+              void Clipboard.setStringAsync(L.shDiagnostics ?? '')
+                .then(() => showToast('诊断信息已复制，发给作者即可定位'))
+                .catch(() => showToast('复制失败'))
+            }}
+            style={[styles.diagCopyBtn, { borderColor: colors.line }]}
+          >
+            <Text style={styles.diagCopyText}>复制诊断信息（帮作者定位「未知登录」）</Text>
+          </PressableScale>
+          <View style={[styles.diagBox, { backgroundColor: colors.surfaceAlt }]}>
+            <Text style={[styles.diagBoxText, { color: colors.text }]} selectable>
+              {L.shDiagnostics}
+            </Text>
+          </View>
+        </>
       ) : null}
 
       {!isUjing && session && (!L.shSession?.site || !L.shSession?.purse) ? (
@@ -525,6 +533,48 @@ function LaundryDeviceHome({
               style={[styles.warnActionBtn, { backgroundColor: colors.indigo }]}
             >
               <Text style={[styles.warnActionText, { color: colors.onAccent }]}>选择网点</Text>
+            </PressableScale>
+          </View>
+        </View>
+      ) : null}
+
+      {!isUjing && session && !L.shSession?.purse ? (
+        <View style={[styles.warnCard, { marginTop: 10 }]}>
+          <Text style={styles.warnText}>
+            没有自动选上钱包？如果小程序页面顶部显示过「编号 + 姓名」，把前面的数字填在这里试试。
+          </Text>
+          <View style={{ flexDirection: 'row', gap: 8, marginTop: 8, alignItems: 'center' }}>
+            <TextInput
+              value={purseNo}
+              onChangeText={(value) => setPurseNo(value.replace(/\D/g, ''))}
+              placeholder="钱包编号"
+              placeholderTextColor={colors.subtle}
+              keyboardType="number-pad"
+              maxLength={10}
+              editable={busy !== 'site'}
+              style={{
+                flex: 1,
+                height: 42,
+                borderRadius: 12,
+                paddingHorizontal: 12,
+                backgroundColor: colors.surface,
+                color: colors.text,
+                fontSize: 13,
+              }}
+            />
+            <PressableScale
+              onPress={() => {
+                if (!purseNo) return
+                void L.shUsePurseNum(Number(purseNo))
+              }}
+              disabled={busy === 'site' || !purseNo}
+              style={[
+                styles.primaryBtn,
+                { marginTop: 0, height: 42, paddingHorizontal: 16 },
+                (busy === 'site' || !purseNo) && { opacity: 0.5 },
+              ]}
+            >
+              <Text style={styles.primaryBtnText}>{busy === 'site' ? '选择中…' : '使用该编号'}</Text>
             </PressableScale>
           </View>
         </View>
@@ -1100,6 +1150,7 @@ function ShehuitongPanel({
           provider="shehuitong"
           onOpenLogin={onOpenLogin}
           error={L.shError}
+          diagnostics={L.shDiagnostics}
           text="使用手机号 + 短信验证码登录社慧通生活服务，登录后使用钱包余额支付并启动洗衣设备。"
         />
       </View>
@@ -1631,11 +1682,13 @@ function LoginCard({
   onOpenLogin,
   error,
   text,
+  diagnostics,
 }: {
   provider: LaundryProviderId
   onOpenLogin: () => void
   error: string | null
   text: string
+  diagnostics?: string | null
 }) {
   const { colors } = useTheme()
   const styles = useStyles()
@@ -1643,6 +1696,25 @@ function LoginCard({
   return (
     <View>
       {error ? <ErrorBox message={error} /> : null}
+      {!isUjing && error && diagnostics ? (
+        <>
+          <PressableScale
+            onPress={() => {
+              void Clipboard.setStringAsync(diagnostics)
+                .then(() => showToast('诊断信息已复制，发给作者即可定位'))
+                .catch(() => showToast('复制失败'))
+            }}
+            style={[styles.diagCopyBtn, { borderColor: colors.line }]}
+          >
+            <Text style={styles.diagCopyText}>复制诊断信息（帮作者定位「未知登录」）</Text>
+          </PressableScale>
+          <View style={[styles.diagBox, { backgroundColor: colors.surfaceAlt }]}>
+            <Text style={[styles.diagBoxText, { color: colors.text }]} selectable>
+              {diagnostics}
+            </Text>
+          </View>
+        </>
+      ) : null}
       <GlassSurface
         style={styles.loginCard}
         contentStyle={styles.loginCardContent}
@@ -1931,6 +2003,13 @@ function createStyles(colors: ThemeColors) {
       justifyContent: 'center',
     },
     diagCopyText: { color: colors.muted, fontSize: 10.5, fontWeight: '600' },
+    diagBox: {
+      marginTop: 8,
+      marginBottom: 4,
+      padding: 10,
+      borderRadius: 12,
+    },
+    diagBoxText: { fontSize: 10, lineHeight: 15 },
     switchOption: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -1995,7 +2074,7 @@ function createStyles(colors: ThemeColors) {
       alignItems: 'center',
       justifyContent: 'center',
     },
-    loginTitle: { marginTop: 10, color: colors.text, fontFamily: 'serif', fontSize: 17, fontWeight: '700' },
+    loginTitle: { marginTop: 10, color: colors.text, fontFamily: 'sans-serif', fontSize: 17, fontWeight: '700' },
     loginText: {
       marginTop: 6,
       color: colors.muted,

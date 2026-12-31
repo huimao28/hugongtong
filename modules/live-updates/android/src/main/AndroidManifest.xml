@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+  <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS"/>
+  <!-- App 被关掉后，上课前 30 分钟 / 洗衣完成由 AlarmManager 定点唤醒 -->
+  <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
+  <!-- 洗澡期间的前台服务（常驻通知「正在用水」） -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+  <application>
+    <receiver
+        android:name="expo.modules.liveupdates.LiveAlarmReceiver"
+        android:exported="false" />
+    <service
+        android:name="expo.modules.liveupdates.HotWaterService"
+        android:exported="false"
+        android:foregroundServiceType="specialUse">
+      <property
+          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+          android:value="water usage timer" />
+    </service>
+  </application>
+</manifest>

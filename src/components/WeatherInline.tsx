@@ -193,7 +193,7 @@ const styles = StyleSheet.create({
   chartTitle: {
     color: 'rgba(255,255,255,0.64)',
     fontSize: 7.5,
-    fontFamily: 'serif',
+    fontFamily: 'sans-serif',
   },
   chartTotal: {
     color: 'rgba(255,255,255,0.9)',

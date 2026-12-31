@@ -4,8 +4,9 @@ import type {
   Course,
   CourseSession,
   StudentProfile,
-  WeekRule,
 } from '../types'
+import { parseWeekRules } from '../utils/weekRules'
+import { extractCurrentWeekFromHtml } from '../utils/jwxtWeek'
 
 export const DEFAULT_JWXT_URL =
   'http://jwgl.hbeu.edu.cn/jwglxt/xtgl/login_slogin.html'
@@ -26,6 +27,8 @@ export interface JwxtSyncResult {
 
 export interface HbeuImportResult extends JwxtSyncResult {
   semester: string
+  /** 从教务课表页检测到的当前周次（拿不到就是 undefined） */
+  currentWeek?: number
 }
 
 export class JwxtError extends Error {
@@ -142,39 +145,8 @@ export interface JwxtBridgeMessage {
   xqm?: string
 }
 
-export function parseWeekRules(zcd: string): WeekRule[] {
-  const clean = zcd
-    .replace(/\s+/g, '')
-    .replace(/[（(][^）)]*[）)]/g, '')
-    .replace(/周/g, '')
-  const parity: WeekRule['parity'] = /单/.test(zcd)
-    ? 'odd'
-    : /双/.test(zcd)
-      ? 'even'
-      : undefined
-  const rules: WeekRule[] = []
-
-  for (const part of clean.split(/[,，、]/)) {
-    if (!part) continue
-    const range = part.match(/(\d+)\s*-\s*(\d+)/)
-    if (range) {
-      const from = Number(range[1])
-      const to = Number(range[2])
-      if (from > 0 && to >= from) rules.push({ from, to, parity })
-      continue
-    }
-    const single = part.match(/\d+/)
-    if (single) {
-      const week = Number(single[0])
-      if (week > 0) rules.push({ from: week, to: week, parity })
-    }
-  }
-
-  return rules.length ? rules : [{ from: 1, to: 16 }]
-}
-
 function parsePeriods(jcs: string): { start: number; end: number }[] {
-  const parts = jcs.split(/[,，、]/)
+  const parts = jcs.split(/[,，、;；/\s]+/)
   const periods: { start: number; end: number }[] = []
   for (const part of parts) {
     const nums = (part.match(/\d+/g) ?? []).map(Number)
@@ -481,7 +453,11 @@ async function loginHbeu(studentId: string, password: string): Promise<void> {
   if (!res.ok) throw new JwxtError('教务系统登录状态异常', 'network')
 }
 
-async function fetchCurrentTerm(): Promise<{ xnm: string; xqm: string }> {
+async function fetchCurrentTerm(): Promise<{
+  xnm: string
+  xqm: string
+  currentWeek?: number
+}> {
   const fallback = autoTermParams()
   try {
     const res = await request(
@@ -492,6 +468,7 @@ async function fetchCurrentTerm(): Promise<{ xnm: string; xqm: string }> {
     return {
       xnm: pickHtmlValue(html, 'xnm') || fallback.xnm,
       xqm: pickHtmlValue(html, 'xqm') || fallback.xqm,
+      currentWeek: extractCurrentWeekFromHtml(html) ?? undefined,
     }
   } catch {
     return fallback
@@ -532,7 +509,7 @@ export async function importHbeuTimetable(
         'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
         'X-Requested-With': 'XMLHttpRequest',
       },
-      body: new URLSearchParams({ ...term, kzlx: 'ck' }).toString(),
+      body: new URLSearchParams({ xnm: term.xnm, xqm: term.xqm, kzlx: 'ck' }).toString(),
     },
     30000,
   )
@@ -571,5 +548,6 @@ export async function importHbeuTimetable(
       college: college ?? result.student.college,
     },
     semester: semesterLabel(term.xnm, term.xqm),
+    currentWeek: term.currentWeek,
   }
 }

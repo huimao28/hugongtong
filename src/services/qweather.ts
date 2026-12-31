@@ -434,7 +434,7 @@ export function normalizeQWeatherV1(
   })
 }
 
-function normalizeQWeatherV7(
+export function normalizeQWeatherV7(
   location: WeatherLocation,
   now: QWeatherNow,
   hourlyData: QWeatherHourly,

@@ -327,7 +327,7 @@ const styles = StyleSheet.create({
   },
   optionTitle: {
     fontSize: 11.5,
-    fontFamily: 'serif',
+    fontFamily: 'sans-serif',
     fontWeight: '800',
   },
   optionSub: {

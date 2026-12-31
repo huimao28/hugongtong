@@ -15,8 +15,7 @@ import {
   type StyleProp,
   type ViewStyle,
 } from 'react-native'
-import { BlurView, type BlurTint } from 'expo-blur'
-import { LinearGradient } from 'expo-linear-gradient'
+import type { BlurTint } from 'expo-blur'
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
@@ -25,11 +24,11 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated'
 import { useTheme } from '../state/ThemeProvider'
+import { cleanShadow } from '../theme/clean'
 import {
   PAPER_BODY_FONT,
   PAPER_LABEL_FONT,
   PAPER_RADIUS,
-  PAPER_SERIF_FONT,
   PAPER_SPACE,
   PAPER_TYPE,
 } from '../theme/paper'
@@ -59,28 +58,14 @@ export function useGlassBackdrop() {
 
 type GlassTone = 'paper' | 'moss' | 'dark'
 
-function tintFor(mode: 'light' | 'dark', tone: GlassTone): [string, string, string] {
-  if (tone === 'moss') {
-    return ['rgba(60,110,92,0.34)', 'rgba(33,70,58,0.18)', 'rgba(24,54,45,0.28)']
-  }
-  if (tone === 'dark' || mode === 'dark') {
-    return ['rgba(255,255,255,0.13)', 'rgba(255,255,255,0.015)', 'rgba(255,255,255,0.06)']
-  }
-  return ['rgba(255,255,255,0.40)', 'rgba(255,255,255,0.04)', 'rgba(255,252,245,0.16)']
-}
-
+/**
+ * 「清透湖蓝」表面：白色（深色为深灰蓝）实心卡片 + 大而软的投影。
+ * 旧的毛玻璃 / 高光渐变已闲置；保留原有 props 以兼容各页面。
+ */
 export function GlassSurface({
   children,
   style,
   contentStyle,
-  blurTarget,
-  intensity = 28,
-  tint,
-  tone = 'paper',
-  blur = false,
-  fill,
-  rim,
-  overlayColors,
   onLayout,
 }: {
   children?: ReactNode
@@ -93,32 +78,13 @@ export function GlassSurface({
   blur?: boolean
   fill?: string
   rim?: string
-  /** 覆盖表面高光渐变（默认按主题 tintFor 生成）；底栏玻璃用更轻的一档 */
   overlayColors?: readonly [string, string, string]
   onLayout?: (event: LayoutChangeEvent) => void
 }) {
-  const { colors, mode, glass } = useTheme()
-  const contextTarget = useGlassBackdrop()
-  const target = blurTarget ?? contextTarget
+  const { colors, mode } = useTheme()
   const flat = StyleSheet.flatten(style) ?? {}
-  const radius =
-    typeof flat.borderRadius === 'number' ? flat.borderRadius : PAPER_RADIUS.xl
+  const radius = typeof flat.borderRadius === 'number' ? flat.borderRadius : PAPER_RADIUS.xl
   const stretch = typeof flat.height === 'number' || flat.flex != null
-  const blurTint: BlurTint =
-    tint ?? (tone === 'moss' || tone === 'dark' || mode === 'dark' ? 'dark' : 'light')
-  const baseFill =
-    tone === 'moss'
-      ? mode === 'dark'
-        ? 'rgba(26,56,47,0.42)'
-        : 'rgba(50,95,80,0.24)'
-      : tone === 'dark'
-        ? mode === 'dark'
-          ? 'rgba(18,18,16,0.46)'
-          : 'rgba(42,40,36,0.34)'
-        : glass.surface
-  const backgroundColor = fill ?? baseFill
-  const borderColor =
-    rim ?? (tone === 'paper' ? glass.border : 'rgba(255,255,255,0.42)')
 
   return (
     <View
@@ -131,50 +97,18 @@ export function GlassSurface({
           borderWidth: 0,
           overflow: 'visible',
           borderRadius: radius,
-          boxShadow:
-            mode === 'dark'
-              ? '0px 12px 28px rgba(0, 0, 0, 0.34)'
-              : '0px 12px 28px rgba(80, 62, 40, 0.10)',
+          boxShadow: cleanShadow(mode),
         },
       ]}
     >
       <View
         style={[
-          styles.glassClip,
-          {
-            borderRadius: radius,
-            borderColor,
-            backgroundColor,
-          },
+          styles.surfaceClip,
+          { borderRadius: radius, backgroundColor: colors.surface },
           stretch && styles.fill,
         ]}
       >
-        {blur && target ? (
-          <BlurView
-            pointerEvents="none"
-            blurTarget={target}
-            blurMethod="dimezisBlurViewSdk31Plus"
-            intensity={intensity}
-            tint={blurTint}
-            style={StyleSheet.absoluteFill}
-          />
-        ) : null}
-        <LinearGradient
-          pointerEvents="none"
-          colors={overlayColors ?? tintFor(mode, tone)}
-          locations={[0, 0.48, 1]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={StyleSheet.absoluteFill}
-        />
-        <LinearGradient
-          pointerEvents="none"
-          colors={['rgba(255,255,255,0)', colors.glassHighlight, 'rgba(255,255,255,0)']}
-          start={{ x: 0, y: 0.5 }}
-          end={{ x: 1, y: 0.5 }}
-          style={styles.specular}
-        />
-        <View style={[styles.glassContent, contentStyle]}>{children}</View>
+        <View style={[styles.surfaceContent, contentStyle]}>{children}</View>
       </View>
     </View>
   )
@@ -191,8 +125,6 @@ export function GlassSegmented<T extends string>({
   value,
   onChange,
   style,
-  blurTarget,
-  intensity = 26,
 }: {
   options: SegmentedOption<T>[]
   value: T
@@ -217,11 +149,11 @@ export function GlassSegmented<T extends string>({
     if (slot <= 0) return
     lensX.value = withSpring(activeIndex * slot, motion.springSnappy)
     stretch.value = withSequence(
-      withTiming(1.055, { duration: 55 }),
+      withTiming(1.03, { duration: 55 }),
       withSpring(1, { damping: 17, stiffness: 280, mass: 0.72 }),
     )
     squash.value = withSequence(
-      withTiming(0.92, { duration: 55 }),
+      withTiming(0.94, { duration: 55 }),
       withSpring(1, { damping: 17, stiffness: 280, mass: 0.72 }),
     )
   }, [activeIndex, lensX, motion.springSnappy, slot, squash, stretch])
@@ -234,49 +166,28 @@ export function GlassSegmented<T extends string>({
     ],
   }))
 
-  const lensFill = mode === 'dark' ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.42)'
-  const lensGradient =
-    mode === 'dark'
-      ? (['rgba(255,255,255,0.18)', 'rgba(255,255,255,0.02)', 'rgba(255,255,255,0.10)'] as const)
-      : (['rgba(255,255,255,0.58)', 'rgba(255,255,255,0.12)', 'rgba(255,252,245,0.30)'] as const)
-
   return (
-    <GlassSurface
-      blur
-      blurTarget={blurTarget}
-      intensity={intensity}
-      style={[styles.segShell, style]}
-      contentStyle={styles.segShellContent}
+    <View
+      style={[styles.segShell, { backgroundColor: colors.surfaceAlt }, style]}
+      onLayout={(event) => setTrackWidth(Math.floor(event.nativeEvent.layout.width))}
     >
-      <View
-        style={styles.segTrack}
-        onLayout={(event) => setTrackWidth(Math.floor(event.nativeEvent.layout.width))}
-      >
+      <View style={styles.segTrack}>
         {slot > 0 ? (
           <Animated.View
             pointerEvents="none"
             style={[
               styles.segLens,
               {
-                width: Math.max(slot - 4, 0),
-                backgroundColor: lensFill,
-                borderColor: colors.glassHighlight,
+                width: Math.max(slot - 8, 0),
+                backgroundColor: mode === 'dark' ? 'rgba(255,255,255,0.10)' : colors.surface,
                 boxShadow:
                   mode === 'dark'
-                    ? '0px 4px 12px rgba(0, 0, 0, 0.30)'
-                    : '0px 4px 12px rgba(80, 62, 40, 0.12)',
+                    ? '0px 2px 8px rgba(0,0,0,0.30)'
+                    : '0px 2px 8px rgba(23,43,77,0.08)',
               },
               lensStyle,
             ]}
-          >
-            <LinearGradient
-              colors={lensGradient}
-              locations={[0, 0.5, 1]}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 1 }}
-              style={StyleSheet.absoluteFill}
-            />
-          </Animated.View>
+          />
         ) : null}
         {options.map((item) => {
           const active = item.value === value
@@ -306,7 +217,7 @@ export function GlassSegmented<T extends string>({
           )
         })}
       </View>
-    </GlassSurface>
+    </View>
   )
 }
 
@@ -401,11 +312,7 @@ export function PaperLedger({
         styles.ledger,
         {
           backgroundColor: colors.surface,
-          borderColor: colors.line,
-          boxShadow:
-            mode === 'dark'
-              ? '0px 8px 20px rgba(0, 0, 0, 0.28)'
-              : '0px 8px 20px rgba(80, 62, 40, 0.07)',
+          boxShadow: cleanShadow(mode),
         },
         style,
       ]}
@@ -429,12 +336,9 @@ export function PaperSectionHeader({
   const { colors } = useTheme()
   const content = (
     <View style={[styles.sectionHeader, style]}>
-      <View style={styles.sectionTitleRow}>
-        <View style={[styles.sectionMark, { backgroundColor: colors.amber }]} />
-        <Text style={[styles.sectionTitle, { color: colors.text }]}>{title}</Text>
-      </View>
+      <Text style={[styles.sectionTitle, { color: colors.text }]}>{title}</Text>
       {note ? (
-        <Text style={[styles.sectionNote, { color: onPress ? colors.indigo : colors.muted }]}>
+        <Text style={[styles.sectionNote, { color: onPress ? colors.indigo : colors.subtle }]}>
           {note}
         </Text>
       ) : null}
@@ -442,11 +346,7 @@ export function PaperSectionHeader({
   )
   if (!onPress) return content
   return (
-    <PressableScale
-      scaleTo={0.985}
-      onPress={onPress}
-      accessibilityRole="button"
-    >
+    <PressableScale scaleTo={0.985} onPress={onPress} accessibilityRole="button">
       {content}
     </PressableScale>
   )
@@ -467,7 +367,9 @@ export function PaperPageHeader({
   return (
     <View style={styles.pageHeader}>
       <View style={styles.pageHeaderMain}>
-        <Text style={[styles.pageMicro, { color: colors.muted }]}>{micro}</Text>
+        <Text style={[styles.pageMicro, { color: colors.muted }]} numberOfLines={2}>
+          {micro}
+        </Text>
         <Text style={[styles.pageTitle, { color: colors.text }]}>{title}</Text>
         {subtitle ? (
           <Text style={[styles.pageSubtitle, { color: colors.muted }]}>{subtitle}</Text>
@@ -479,7 +381,7 @@ export function PaperPageHeader({
 }
 
 export const paperText = StyleSheet.create({
-  serif: { fontFamily: PAPER_SERIF_FONT },
+  serif: { fontFamily: PAPER_BODY_FONT },
   body: { fontSize: PAPER_TYPE.body, fontFamily: PAPER_BODY_FONT },
   label: { fontSize: PAPER_TYPE.label, fontFamily: PAPER_LABEL_FONT },
 })
@@ -488,25 +390,14 @@ const styles = StyleSheet.create({
   shadowHost: {
     position: 'relative',
   },
-  glassClip: {
+  surfaceClip: {
     position: 'relative',
     overflow: 'hidden',
-    borderWidth: 1,
     minHeight: 1,
   },
+  surfaceContent: { position: 'relative' },
   fill: { flex: 1 },
-  glassContent: { position: 'relative', zIndex: 1 },
-  specular: {
-    position: 'absolute',
-    zIndex: 2,
-    top: 0,
-    left: 18,
-    right: 18,
-    height: 1,
-    opacity: 0.72,
-  },
-  segShell: { borderRadius: PAPER_RADIUS.pill },
-  segShellContent: { padding: 3 },
+  segShell: { borderRadius: 18 },
   segTrack: {
     height: 42,
     position: 'relative',
@@ -516,12 +407,10 @@ const styles = StyleSheet.create({
   segLens: {
     position: 'absolute',
     zIndex: 1,
-    left: 2,
-    top: 1,
-    bottom: 1,
-    borderRadius: PAPER_RADIUS.pill,
-    borderWidth: 1,
-    overflow: 'hidden',
+    left: 4,
+    top: 4,
+    bottom: 4,
+    borderRadius: 14,
   },
   segOption: {
     flex: 1,
@@ -535,9 +424,9 @@ const styles = StyleSheet.create({
   segOptionIcon: { alignItems: 'center', justifyContent: 'center' },
   segLabel: {
     fontFamily: PAPER_LABEL_FONT,
-    fontSize: 13,
+    fontSize: 13.5,
     fontWeight: '600',
-    lineHeight: 17,
+    lineHeight: 18,
   },
   segLabelActive: { fontWeight: '700' },
   paperTabs: {
@@ -554,9 +443,8 @@ const styles = StyleSheet.create({
   },
   paperTabText: {
     fontFamily: PAPER_LABEL_FONT,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '600',
-    letterSpacing: 0.2,
   },
   paperTabTextActive: { fontWeight: '700' },
   paperTabLine: {
@@ -568,32 +456,28 @@ const styles = StyleSheet.create({
     opacity: 0.92,
   },
   ledger: {
-    borderRadius: PAPER_RADIUS.lg,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 20,
     overflow: 'hidden',
   },
   sectionHeader: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'baseline',
     justifyContent: 'space-between',
-    gap: PAPER_SPACE.md,
-    marginTop: PAPER_SPACE.xl,
-    marginBottom: PAPER_SPACE.sm,
+    gap: 12,
+    marginTop: 20,
+    marginBottom: 10,
+    marginHorizontal: 2,
   },
-  sectionTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
-  sectionMark: { width: 3, height: 15, borderRadius: 2, opacity: 0.88 },
   sectionTitle: {
-    fontFamily: PAPER_SERIF_FONT,
-    fontSize: PAPER_TYPE.title,
-    lineHeight: 25,
+    fontFamily: PAPER_BODY_FONT,
+    fontSize: 17,
+    lineHeight: 22,
     fontWeight: '700',
-    letterSpacing: -0.2,
   },
   sectionNote: {
     fontFamily: PAPER_LABEL_FONT,
-    fontSize: PAPER_TYPE.caption,
+    fontSize: 13,
     fontWeight: '600',
-    letterSpacing: 0.2,
   },
   pageHeader: {
     paddingTop: PAPER_SPACE.sm,
@@ -604,23 +488,23 @@ const styles = StyleSheet.create({
   },
   pageHeaderMain: { flex: 1, minWidth: 0 },
   pageMicro: {
-    fontFamily: PAPER_LABEL_FONT,
-    fontSize: PAPER_TYPE.caption,
-    fontWeight: '600',
-    letterSpacing: 0.65,
+    fontFamily: PAPER_BODY_FONT,
+    fontSize: 13,
+    lineHeight: 18,
+    fontWeight: '500',
   },
   pageTitle: {
     marginTop: 4,
-    fontFamily: PAPER_SERIF_FONT,
-    fontSize: PAPER_TYPE.hero,
-    lineHeight: 37,
+    fontFamily: PAPER_BODY_FONT,
+    fontSize: 27,
+    lineHeight: 34,
     fontWeight: '700',
-    letterSpacing: -0.5,
+    letterSpacing: -0.3,
   },
   pageSubtitle: {
     marginTop: 2,
     fontFamily: PAPER_BODY_FONT,
-    fontSize: 12.5,
+    fontSize: 13,
     lineHeight: 18,
   },
 })

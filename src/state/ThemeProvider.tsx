@@ -11,6 +11,8 @@ import {
 import { AppState, Appearance } from 'react-native'
 import {
   ACCENT_OPTIONS,
+  CLEAN_ACCENT_OPTIONS,
+  CLEAN_PALETTES,
   DEFAULT_DARK_PALETTE_ID,
   DEFAULT_LIGHT_PALETTE_ID,
   DEFAULT_PALETTE_ID,
@@ -25,7 +27,6 @@ import {
   getRadiusTokens,
   getThemePalette,
   lightCourseColors,
-  migratePaletteId,
   type CourseColor,
   type GlassLevel,
   type GlassTokens,
@@ -41,8 +42,9 @@ import {
   type ThemePaletteId,
 } from '../theme'
 
-const THEME_KEY = 'hgt.theme.v4'
-const PREVIOUS_THEME_KEY = 'hgt.theme.v3'
+const THEME_KEY = 'hgt.theme.v5'
+// 旧版（纸本 / 玻璃）设置：只迁移显示模式，配色统一回到「清透湖蓝」
+const PREVIOUS_THEME_KEYS = ['hgt.theme.v4', 'hgt.theme.v3']
 const LEGACY_THEME_KEY = 'zhike.theme.v1'
 
 interface AppearanceSettings {
@@ -58,7 +60,7 @@ interface AppearanceSettings {
 const DEFAULT_SETTINGS: AppearanceSettings = {
   paletteId: DEFAULT_PALETTE_ID,
   modeSetting: 'system',
-  accentId: 'theme',
+  accentId: 'lake',
   glassLevel: 'balanced',
   radiusLevel: 'round',
   motionLevel: 'standard',
@@ -97,18 +99,20 @@ interface ThemeContextValue {
 
 const ThemeContext = createContext<ThemeContextValue | null>(null)
 
+function isCleanPaletteId(id: string | undefined | null): id is ThemePaletteId {
+  return Boolean(id) && CLEAN_PALETTES.some((item) => item.id === id)
+}
+
 function normalizeSettings(input: Partial<AppearanceSettings> | null | undefined): AppearanceSettings {
   const next: AppearanceSettings = { ...DEFAULT_SETTINGS }
   if (!input || typeof input !== 'object') return next
-  const migrated = migratePaletteId(input.paletteId)
-  if (migrated) next.paletteId = migrated
   if (input.modeSetting === 'system' || input.modeSetting === 'light' || input.modeSetting === 'dark') {
     next.modeSetting = input.modeSetting
   }
-  if (
-    input.accentId === 'theme' ||
-    ACCENT_OPTIONS.some((item) => item.id === input.accentId)
-  ) {
+  if (isCleanPaletteId(input.paletteId)) {
+    next.paletteId = input.paletteId
+  }
+  if (CLEAN_ACCENT_OPTIONS.some((item) => item.id === input.accentId)) {
     next.accentId = input.accentId as ThemeAccentId
   }
   if (GLASS_LEVELS.some((item) => item.id === input.glassLevel)) {
@@ -160,23 +164,38 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     ;(async () => {
       try {
         const stored = await AsyncStorage.getItem(THEME_KEY)
-        if (!cancelled && stored) {
-          setSettings(normalizeSettings(JSON.parse(stored) as Partial<AppearanceSettings>))
-        } else if (!cancelled) {
-          const previous = await AsyncStorage.getItem(PREVIOUS_THEME_KEY)
-          if (previous) {
-            const parsed = JSON.parse(previous) as { paletteId?: string; modeSetting?: ThemeModeSetting }
-            setSettings(
-              normalizeSettings({
-                paletteId: DEFAULT_PALETTE_ID,
-                modeSetting: parsed.modeSetting ?? 'system',
-              }),
-            )
-          } else {
-            const legacy = await AsyncStorage.getItem(LEGACY_THEME_KEY)
-            if (!cancelled && (legacy === 'light' || legacy === 'dark')) {
-              setSettings(normalizeSettings({ modeSetting: legacy }))
+        if (stored) {
+          if (!cancelled) {
+            setSettings(normalizeSettings(JSON.parse(stored) as Partial<AppearanceSettings>))
+          }
+        } else {
+          // 旧版本只保留「显示模式」偏好，其余回到清透湖蓝默认值
+          let migratedMode: ThemeModeSetting | undefined
+          for (const key of PREVIOUS_THEME_KEYS) {
+            const previous = await AsyncStorage.getItem(key)
+            if (!previous) continue
+            try {
+              const parsed = JSON.parse(previous) as { modeSetting?: ThemeModeSetting }
+              if (
+                parsed.modeSetting === 'system' ||
+                parsed.modeSetting === 'light' ||
+                parsed.modeSetting === 'dark'
+              ) {
+                migratedMode = parsed.modeSetting
+                break
+              }
+            } catch {
+              /* 忽略损坏的旧设置 */
             }
+          }
+          if (!migratedMode) {
+            const legacy = await AsyncStorage.getItem(LEGACY_THEME_KEY)
+            if (legacy === 'light' || legacy === 'dark') migratedMode = legacy
+          }
+          if (!cancelled) {
+            setSettings(
+              normalizeSettings(migratedMode ? { modeSetting: migratedMode } : null),
+            )
           }
         }
       } catch {
@@ -200,7 +219,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const setPalette = useCallback(
     (id: ThemePaletteId) => {
-      const theme = THEME_PALETTES.find((item) => item.id === id)
+      const theme = CLEAN_PALETTES.find((item) => item.id === id)
       if (!theme) return
       updateSettings({ paletteId: id, modeSetting: theme.kind })
     },
@@ -272,7 +291,17 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const value = useMemo<ThemeContextValue>(() => {
-    const glass = buildGlassTokens(settings.glassLevel, effectiveMode, effectiveTheme.colors)
+    const baseGlass = buildGlassTokens(settings.glassLevel, effectiveMode, effectiveTheme.colors)
+    // 清透湖蓝使用实心卡片，不再有毛玻璃层
+    const glass: GlassTokens = {
+      ...baseGlass,
+      surface: effectiveTheme.colors.surface,
+      strong: effectiveTheme.colors.surface,
+      border: effectiveTheme.colors.line,
+      highlight: 'rgba(255,255,255,0)',
+      navBg: effectiveTheme.colors.surface,
+      navBorder: effectiveTheme.colors.line,
+    }
     const radius = getRadiusTokens(settings.radiusLevel)
     const motion = getMotionTokens(settings.motionLevel, settings.fluidEnabled)
     const accented = applyAccent(
@@ -283,9 +312,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     )
     const colors: ThemeColors = {
       ...accented,
-      ...(settings.accentId !== 'theme'
-        ? { sky: accented.indigo, skySoft: accented.indigoSoft }
-        : null),
       glass: glass.surface,
       glassStrong: glass.strong,
       glassBorder: glass.border,
@@ -299,14 +325,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       ready,
       paletteId: effectiveTheme.id,
       palette: effectiveTheme,
-      palettes: THEME_PALETTES,
+      palettes: CLEAN_PALETTES,
       colors,
       courseColors: effectiveMode === 'dark' ? darkCourseColors : lightCourseColors,
       glass,
       radius,
       motion,
       accentId: settings.accentId,
-      accentOptions: ACCENT_OPTIONS,
+      accentOptions: CLEAN_ACCENT_OPTIONS,
       glassLevel: settings.glassLevel,
       radiusLevel: settings.radiusLevel,
       motionLevel: settings.motionLevel,
@@ -352,3 +378,6 @@ export function useTheme(): ThemeContextValue {
   if (!context) throw new Error('useTheme must be used within ThemeProvider')
   return context
 }
+
+// 避免未使用告警（旧调色板仅保留闲置）
+void THEME_PALETTES

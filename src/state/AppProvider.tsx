@@ -37,14 +37,14 @@ import {
   type JwxtLoginSecrets,
 } from '../services/credentials'
 import { DEFAULT_SCHEDULE, normalizeSchedule } from '../utils/schedule'
-import { isoDate, startOfWeek } from '../utils/date'
+import { addDays, isoDate, startOfWeek } from '../utils/date'
 import {
   fetchWeather,
   weatherLocationKey,
   type ForecastData,
 } from '../services/weather'
-import { fetchQWeather } from '../services/qweather'
-import { hasQWeatherKey, QWEATHER_API_KEY } from '../config/weather'
+import { fetchWeatherFromServer } from '../services/weatherFeed'
+import { AI_BASE_URL } from '../config'
 import {
   checkForUpdate,
   currentAppVersion,
@@ -58,14 +58,19 @@ import { friendlyError } from '../utils/errors'
 const DATA_KEY = 'zhike.local.v1'
 const CREDENTIALS_KEY = 'zhike.credentials.v1'
 const WEATHER_KEY = 'zhike.weather.v1'
-/** 天气缓存有效期：1 小时内直接用缓存，避免频繁消耗和风天气额度。 */
-const WEATHER_TTL_MS = 60 * 60 * 1000
+/** 天气缓存有效期：15 分钟，和服务端缓存节奏对齐；服务端已聚合全用户请求，不再消耗本机和风额度。 */
+const WEATHER_TTL_MS = 15 * 60 * 1000
 const WEEK_START_MIGRATION_KEY = 'zhike.schedule.weekStart.v2'
 
+/**
+ * 没设置过开学日期时的默认值：第一学期按 9 月 1 日所在的周，第二学期按 3 月 1 日所在的周。
+ * 以前 1~7 月会算成「去年 3 月」，周次直接上百，所有 1-16 周的课都被过滤掉（课表看起来是空的）。
+ */
 function defaultSemesterStart(now = new Date()): string {
-  const year = now.getMonth() >= 7 ? now.getFullYear() : now.getFullYear() - 1
-  const month = now.getMonth() >= 7 ? 8 : 2
-  return isoDate(startOfWeek(new Date(year, month, 1), 1))
+  const month = now.getMonth()
+  if (month >= 8) return isoDate(startOfWeek(new Date(now.getFullYear(), 8, 1), 1))
+  if (month === 0) return isoDate(startOfWeek(new Date(now.getFullYear() - 1, 8, 1), 1))
+  return isoDate(startOfWeek(new Date(now.getFullYear(), 2, 1), 1))
 }
 
 function defaultData(): StoredAppData {
@@ -122,6 +127,7 @@ interface AppContextValue {
     meta: {
       url: string
       semester: string
+      currentWeek?: number
       username?: string
       password?: string
     },
@@ -132,6 +138,7 @@ interface AppContextValue {
       url: string
       semester: string
       college?: string
+      currentWeek?: number
     },
   ) => JwxtSyncResult
   syncEhallTimetable: () => void
@@ -240,11 +247,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const applyResult = useCallback(
-    (result: JwxtSyncResult, meta: { url: string; semester: string }) => {
+    (
+      result: JwxtSyncResult,
+      meta: { url: string; semester: string; currentWeek?: number },
+    ) => {
       setData((prev) => {
         const sameStudent =
           prev.student?.studentId === result.student.studentId
-        return {
+        const next: StoredAppData = {
           ...prev,
           student: sameStudent
             ? {
@@ -265,6 +275,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
           jwxtUrl: meta.url,
           lastSyncAt: Date.now(),
         }
+        // 教务课表页默认停在本周：检测到当前周次就把「学期开始日期」反推出来，
+        // 之后每周次、单双周都跟教务对齐，用户不用再手动改开学日期。
+        const week = meta.currentWeek
+        if (week && Number.isFinite(week) && week >= 1 && week <= 30) {
+          const base = startOfWeek(new Date(), prev.schedule.weekStart)
+          next.semesterStart = isoDate(addDays(base, -(Math.trunc(week) - 1) * 7))
+        }
+        return next
       })
     },
     [],
@@ -276,12 +294,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
       meta: {
         url: string
         semester: string
+        currentWeek?: number
         username?: string
         password?: string
       },
     ) => {
       const result = parseTimetable(parseTimetableText(payloadText))
-      applyResult(result, meta)
+      applyResult(result, {
+        url: meta.url,
+        semester: meta.semester,
+        currentWeek: meta.currentWeek,
+      })
       if (meta.username && meta.password) {
         await persistSecrets({
           active: 'custom',
@@ -300,13 +323,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const applyEhallTimetable = useCallback(
     (
       payloadText: string,
-      meta: { url: string; semester: string; college?: string },
+      meta: { url: string; semester: string; college?: string; currentWeek?: number },
     ) => {
       const result = parseTimetable(parseTimetableText(payloadText))
       if (meta.college && !result.student.college) {
         result.student = { ...result.student, college: meta.college }
       }
-      applyResult(result, { url: meta.url, semester: meta.semester })
+      applyResult(result, {
+        url: meta.url,
+        semester: meta.semester,
+        currentWeek: meta.currentWeek,
+      })
       setEhallSyncing(false)
       setEhallSyncError(null)
       return result
@@ -405,30 +432,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       try {
         let fresh: ForecastData
-        if (hasQWeatherKey) {
+        if (AI_BASE_URL) {
+          // 优先走云端缓存的天气（全用户共用一份和风数据）；服务端不可达时退回 Open-Meteo。
           try {
-            fresh = await fetchQWeather(location, QWEATHER_API_KEY)
-          } catch (qweatherError) {
-            const reason = friendlyError(
-              qweatherError,
-              '和风天气请求失败。',
-            )
-            const recent =
-              cachedForecast?.source === '和风天气' &&
-              Date.now() - cachedForecast.updatedAt < 30 * 60 * 1000
-            if (recent && cachedForecast) {
-              if (!cancelled) {
-                setWeatherData(cachedForecast)
-                setWeatherStatus('ready')
-                setWeatherError(`${reason} 暂时显示最近一次和风天气数据。`)
-              }
-              return
-            }
+            fresh = await fetchWeatherFromServer(location)
+          } catch (serverError) {
+            const reason = friendlyError(serverError, '天气服务请求失败。')
             fresh = await fetchWeather(location)
             fresh = { ...fresh, source: 'Open-Meteo（备用）' }
-            if (!cancelled) {
-              setWeatherError(`${reason} 已切换到备用天气源。`)
-            }
+            if (!cancelled) setWeatherError(`${reason} 已切换到备用天气源。`)
           }
         } else {
           fresh = await fetchWeather(location)

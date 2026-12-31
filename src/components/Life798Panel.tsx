@@ -137,6 +137,7 @@ export function Life798Panel({ kind }: { kind: Life798WaterKind }) {
     refreshLife798,
     startLife798,
     stopLife798,
+    dismissLife798Active,
   } = useUtility()
   const [loginOpen, setLoginOpen] = useState(false)
   const [manageOpen, setManageOpen] = useState(false)
@@ -149,9 +150,14 @@ export function Life798Panel({ kind }: { kind: Life798WaterKind }) {
     return () => clearInterval(timer)
   }, [life798Active])
 
+  // 严格按类型分流：未识别类型的设备不再同时出现在洗浴、饮水两个页签，避免同一台设备出现两套启动参数
   const devices = useMemo(
-    () => life798Devices.filter((item) => item.kind === kind || item.kind === 'unknown'),
+    () => life798Devices.filter((item) => item.kind === kind),
     [life798Devices, kind],
+  )
+  const unknownDevices = useMemo(
+    () => life798Devices.filter((item) => item.kind === 'unknown'),
+    [life798Devices],
   )
   const recentBills = useMemo(
     () => life798Bills.filter((bill) => bill.kind === kind).slice(0, 5),
@@ -202,6 +208,17 @@ export function Life798Panel({ kind }: { kind: Life798WaterKind }) {
     ])
   }
 
+  const askDismiss = () => {
+    appAlert(
+      '标记为已关闭',
+      '如果你已经在设备上停止用水，点「我已关闭」只结束本机的使用记录，并允许使用其他设备；不会影响一卡通扣费。',
+      [
+        { text: '取消', style: 'cancel' },
+        { text: '我已关闭', onPress: () => dismissLife798Active() },
+      ],
+    )
+  }
+
   if (!life798) {
     return (
       <View>
@@ -239,6 +256,19 @@ export function Life798Panel({ kind }: { kind: Life798WaterKind }) {
             <Text style={styles.warnAction}>重试</Text>
           </PressableScale>
         </View>
+      ) : null}
+
+      {unknownDevices.length ? (
+        <PressableScale
+          onPress={() => setManageOpen(true)}
+          style={[styles.unknownBanner, { backgroundColor: colors.amber + '22' }]}
+        >
+          <AlertTriangle size={14} color={colors.amber} />
+          <Text style={[styles.unknownBannerText, { color: colors.amber }]} numberOfLines={2}>
+            有 {unknownDevices.length} 台设备类型未识别，点此设置是洗浴还是饮水
+          </Text>
+          <Text style={[styles.unknownBannerAction, { color: colors.amber }]}>去设置</Text>
+        </PressableScale>
       ) : null}
 
       {life798Loading && !devices.length && !recentBills.length ? (
@@ -290,6 +320,7 @@ export function Life798Panel({ kind }: { kind: Life798WaterKind }) {
             tick={tick}
             onStart={() => askStart(device)}
             onStop={() => askStop(device)}
+            onDismiss={askDismiss}
             onManage={() => setManageOpen(true)}
           />
         ))
@@ -367,6 +398,7 @@ function Life798DeviceCard({
   tick,
   onStart,
   onStop,
+  onDismiss,
   onManage,
 }: {
   device: Life798Device
@@ -377,6 +409,7 @@ function Life798DeviceCard({
   tick: number
   onStart: () => void
   onStop: () => void
+  onDismiss: () => void
   onManage: () => void
 }) {
   const { colors } = useTheme()
@@ -417,18 +450,27 @@ function Life798DeviceCard({
       </View>
       <View style={styles.actions}>
         {isActive ? (
-          <PressableScale
-            onPress={onStop}
-            disabled={busy}
-            style={[styles.actionBtn, styles.stopBtn, busy && { opacity: 0.6 }]}
-          >
-            {busy ? (
-              <ActivityIndicator size="small" color={colors.red} />
-            ) : (
-              <Square size={14} color={colors.red} fill={colors.red} />
-            )}
-            <Text style={styles.stopBtnText}>停止{label}</Text>
-          </PressableScale>
+          <>
+            <PressableScale
+              onPress={onStop}
+              disabled={busy}
+              style={[styles.actionBtn, styles.stopBtn, busy && { opacity: 0.6 }]}
+            >
+              {busy ? (
+                <ActivityIndicator size="small" color={colors.red} />
+              ) : (
+                <Square size={14} color={colors.red} fill={colors.red} />
+              )}
+              <Text style={styles.stopBtnText}>停止{label}</Text>
+            </PressableScale>
+            <PressableScale
+              onPress={onDismiss}
+              disabled={busy}
+              style={[styles.actionBtn, styles.manageBtn, busy && { opacity: 0.6 }]}
+            >
+              <Text style={styles.manageBtnText}>我已关闭</Text>
+            </PressableScale>
+          </>
         ) : (
           <PressableScale
             onPress={onStart}
@@ -711,6 +753,8 @@ function Life798ManageSheet({
     addLife798Device,
     removeLife798Device,
     refreshLife798,
+    life798KindOverrides,
+    setLife798DeviceKind,
   } = useUtility()
   const [deviceId, setDeviceId] = useState('')
   const [adding, setAdding] = useState(false)
@@ -774,6 +818,25 @@ function Life798ManageSheet({
         hint: '扫描慧生活798设备上的二维码，或手动输入设备编号',
       },
     })
+  }
+
+  const askKind = (device: Life798Device) => {
+    const overridden = Boolean(life798KindOverrides[device.id])
+    const buttons: { text: string; style?: 'cancel' | 'destructive' | 'default'; onPress?: () => void }[] = [
+      {
+        text: '恢复自动识别',
+        onPress: () => void setLife798DeviceKind(device.id, null),
+      },
+      { text: '设为饮水', onPress: () => void setLife798DeviceKind(device.id, 'drink') },
+      { text: '设为洗浴', onPress: () => void setLife798DeviceKind(device.id, 'bath') },
+    ]
+    if (!overridden) buttons.shift()
+    buttons.push({ text: '取消', style: 'cancel' })
+    appAlert(
+      `设备类型 · ${device.name}`,
+      '选择这台设备是洗浴还是饮水。手动选择会覆盖自动识别结果，并只在改类型后归入对应页签。',
+      buttons,
+    )
   }
 
   const askRemove = (device: Life798Device) => {
@@ -879,9 +942,19 @@ function Life798ManageSheet({
                     {device.name}
                   </Text>
                   <Text style={styles.deviceManageSub} numberOfLines={1}>
-                    {device.id} · {isActive ? '正在使用' : device.kind === 'unknown' ? '类型按名称推断' : kindLabel(device.kind)}
+                    {device.id} · {isActive ? '正在使用' : device.kind === 'unknown' ? '类型未识别' : kindLabel(device.kind)}
+                    {life798KindOverrides[device.id] ? ' · 手动' : ''}
                   </Text>
                 </View>
+                <PressableScale
+                  onPress={() => askKind(device)}
+                  style={styles.typeBtn}
+                  hitSlop={6}
+                >
+                  <Text style={styles.typeBtnText}>
+                    {device.kind === 'unknown' ? '设置类型' : '改类型'}
+                  </Text>
+                </PressableScale>
                 <PressableScale
                   onPress={() => askRemove(device)}
                   disabled={removing}
@@ -1325,6 +1398,27 @@ function createStyles(colors: ThemeColors) {
     },
     deviceManageName: { color: colors.text, fontSize: 11, fontWeight: '700' },
     deviceManageSub: { marginTop: 2, color: colors.subtle, fontSize: 8.5 },
+    unknownBanner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      marginTop: 10,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      borderRadius: 12,
+    },
+    unknownBannerText: { flex: 1, fontSize: 11.5, lineHeight: 16, fontWeight: '700' },
+    unknownBannerAction: { fontSize: 11.5, fontWeight: '800' },
+    typeBtn: {
+      paddingHorizontal: 8,
+      height: 26,
+      borderRadius: 8,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: colors.indigoSoft,
+      marginRight: 4,
+    },
+    typeBtnText: { color: colors.indigo, fontSize: 10, fontWeight: '700' },
     removeBtn: {
       width: 32,
       height: 32,

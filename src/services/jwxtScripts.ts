@@ -3,6 +3,8 @@ export interface JwxtBridgePayload {
   error?: string
   xnm?: string
   xqm?: string
+  /** 教务课表页默认停在本周时显示的周次（自动检测，拿不到就不传） */
+  zc?: number | string
   username?: string
   password?: string
   college?: string
@@ -139,6 +141,91 @@ export function buildTimetableScript(
       return { xnm: '', xqm: '' };
     }
   }
+  function validZc(v) {
+    var n = Number(v);
+    return isFinite(n) && n >= 1 && n <= 30 ? Math.round(n) : 0;
+  }
+  function pickZcDoc(doc) {
+    try {
+      var names = ['dqzc', 'zc'];
+      for (var i = 0; i < names.length; i++) {
+        var el = doc.getElementById(names[i]) || doc.querySelector('[name="' + names[i] + '"]');
+        if (!el) continue;
+        var v = validZc(el.value);
+        if (v) return v;
+        var tm = String(el.textContent || '').match(/(\\d{1,2})/);
+        if (tm) { v = validZc(tm[1]); if (v) return v; }
+      }
+      var sels = doc.querySelectorAll('select');
+      for (var j = 0; j < sels.length; j++) {
+        var s = sels[j];
+        var key = String(s.id || '') + ' ' + String(s.name || '');
+        if (!/zc/i.test(key)) continue;
+        var opt = s.querySelector('option[selected]');
+        if (opt) {
+          var om = (String(opt.value || '') + ' ' + String(opt.textContent || '')).match(/(\\d{1,2})/);
+          if (om) { v = validZc(om[1]); if (v) return v; }
+        }
+      }
+      var els = doc.querySelectorAll('a,li,span,button,div,td,dd');
+      for (var k = 0; k < els.length; k++) {
+        var e = els[k];
+        var cls = String(e.className || '');
+        if (!/(active|curr|current|selected)/i.test(cls)) continue;
+        var txt = String(e.textContent || '').replace(/\\s+/g, '');
+        var m = txt.match(/^第?(\\d{1,2})周$/);
+        if (m) { v = validZc(m[1]); if (v) return v; }
+      }
+    } catch (e) {}
+    return 0;
+  }
+  function pickZcHtml(html) {
+    try {
+      var raw = String(html || '');
+      var m = raw.match(/dqzc\\s*[:=]\\s*["']?(\\d{1,2})/i) ||
+        raw.match(/["']dqzc["']\\s*[:=]\\s*["']?(\\d{1,2})/i) ||
+        raw.match(/[?&]zc=(\\d{1,2})/) ||
+        raw.match(/(?:当前周|本周)[^0-9]{0,8}(\\d{1,2})/);
+      if (m) {
+        var v = validZc(m[1]);
+        if (v) return v;
+      }
+      var doc = new DOMParser().parseFromString(raw, 'text/html');
+      return pickZcDoc(doc);
+    } catch (e) {}
+    return 0;
+  }
+  // 当前周可能是页面脚本渲染后才出现的：用同源隐藏 iframe 打开课表页，等它渲染完再读 DOM
+  function probeZcByIframe(root) {
+    return new Promise(function (resolve) {
+      try {
+        var frame = document.createElement('iframe');
+        frame.style.display = 'none';
+        var done = false;
+        function finish(v) {
+          if (done) return;
+          done = true;
+          try { if (frame.parentNode) frame.parentNode.removeChild(frame); } catch (e) {}
+          resolve(validZc(v));
+        }
+        frame.onload = function () {
+          setTimeout(function () {
+            var v = 0;
+            try {
+              v = pickZcDoc(frame.contentDocument) ||
+                pickZcHtml(frame.contentDocument.documentElement.innerHTML);
+            } catch (e) {}
+            finish(v);
+          }, 900);
+        };
+        setTimeout(function () { finish(0); }, 5000);
+        frame.src = root + '/kbcx/xskbcx_cxXskbcxIndex.html?gnmkdm=N2151';
+        document.body.appendChild(frame);
+      } catch (e) {
+        resolve(0);
+      }
+    });
+  }
   function extractCollege(html, className) {
     try {
       var doc = new DOMParser().parseFromString(html, 'text/html');
@@ -184,6 +271,7 @@ export function buildTimetableScript(
       var term = pickTerm(html);
       var xnm = term.xnm || ${JSON.stringify(fallback.xnm)};
       var xqm = term.xqm || ${JSON.stringify(fallback.xqm)};
+      var zc = pickZcHtml(html);
       return fetch(root + '/kbcx/xskbcx_cxXsKb.html?gnmkdm=N2151', {
         method: 'POST',
         credentials: 'include',
@@ -216,30 +304,41 @@ export function buildTimetableScript(
           var xsxx = json && json.xsxx ? json.xsxx : {};
           className = xsxx.BJMC || xsxx.bjmc || '';
         } catch (e) {}
-        return fetch(
-          root + '/xtgl/index_cxYhxxIndex.html?xt=jw&localeKey=zh_CN&gnmkdm=index',
-          { credentials: 'include' }
-        ).then(function (res) {
-          return res.text();
-        }).then(function (userHtml) {
-          post({
-            type: 'zk-kb',
-            text: text,
-            xnm: xnm,
-            xqm: xqm,
-            college: extractCollege(userHtml, className),
-            username: captured && captured.u,
-            password: captured && captured.p
+        function deliver(zcFinal) {
+          return fetch(
+            root + '/xtgl/index_cxYhxxIndex.html?xt=jw&localeKey=zh_CN&gnmkdm=index',
+            { credentials: 'include' }
+          ).then(function (res) {
+            return res.text();
+          }).then(function (userHtml) {
+            post({
+              type: 'zk-kb',
+              text: text,
+              xnm: xnm,
+              xqm: xqm,
+              zc: zcFinal || undefined,
+              college: extractCollege(userHtml, className),
+              username: captured && captured.u,
+              password: captured && captured.p
+            });
+          }).catch(function () {
+            post({
+              type: 'zk-kb',
+              text: text,
+              xnm: xnm,
+              xqm: xqm,
+              zc: zcFinal || undefined,
+              username: captured && captured.u,
+              password: captured && captured.p
+            });
           });
-        }).catch(function () {
-          post({
-            type: 'zk-kb',
-            text: text,
-            xnm: xnm,
-            xqm: xqm,
-            username: captured && captured.u,
-            password: captured && captured.p
-          });
+        }
+        if (zc) {
+          deliver(zc);
+          return;
+        }
+        return probeZcByIframe(root).then(function (v) {
+          return deliver(v);
         });
       });
     }).catch(function () {

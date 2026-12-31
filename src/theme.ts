@@ -1,8 +1,19 @@
 export type ThemeMode = 'light' | 'dark'
 export type ThemeModeSetting = 'system' | ThemeMode
-export type ThemePaletteId = 'paper' | 'paperNight' | 'ocean' | 'inkjade'
+export type ThemePaletteId =
+  | 'clean'
+  | 'cleanNight'
+  // 旧「纸本」体系：保留定义但已闲置，不再在界面中展示
+  | 'paper'
+  | 'paperNight'
+  | 'ocean'
+  | 'inkjade'
 export type LegacyThemePaletteId = 'fresh' | 'warm' | 'ink' | 'neon' | 'mist'
 export type ThemeAccentId =
+  | 'lake'
+  | 'pine'
+  | 'plum'
+  | 'ember'
   | 'theme'
   | 'teal'
   | 'blue'
@@ -34,6 +45,10 @@ export interface ThemeColors {
   redSoft: string
   sky: string
   skySoft: string
+  violet: string
+  violetSoft: string
+  teal: string
+  tealSoft: string
   onAccent: string
   overlay: string
   shadow: string
@@ -91,6 +106,41 @@ export interface AccentOption {
   dark: AccentVariant
 }
 
+/**
+ * 「清透湖蓝」主色（显示在外观页的少数观感好的主色）。
+ */
+export const CLEAN_ACCENT_OPTIONS: AccentOption[] = [
+  {
+    id: 'lake',
+    name: '湖蓝',
+    swatch: '#1E7BDB',
+    light: { color: '#1E7BDB', soft: '#E7F1FD', on: '#FFFFFF', grad: ['#4B9CF0', '#1E7BDB'] },
+    dark: { color: '#4FA3F5', soft: 'rgba(79,163,245,0.16)', on: '#08131F', grad: ['#6BB4F7', '#3A8FE6'] },
+  },
+  {
+    id: 'pine',
+    name: '松绿',
+    swatch: '#178F72',
+    light: { color: '#178F72', soft: '#E1F4EC', on: '#FFFFFF', grad: ['#2FB08F', '#178F72'] },
+    dark: { color: '#3DBE97', soft: 'rgba(61,190,151,0.16)', on: '#04140E', grad: ['#55D0AB', '#2FA680'] },
+  },
+  {
+    id: 'plum',
+    name: '暮紫',
+    swatch: '#6355D1',
+    light: { color: '#6355D1', soft: '#ECEAFC', on: '#FFFFFF', grad: ['#8577E8', '#6355D1'] },
+    dark: { color: '#9C8CF0', soft: 'rgba(156,140,240,0.18)', on: '#0E0A24', grad: ['#B3A5F6', '#7E6FE0'] },
+  },
+  {
+    id: 'ember',
+    name: '暖橙',
+    swatch: '#C86A2A',
+    light: { color: '#C86A2A', soft: '#FCEDDF', on: '#FFFFFF', grad: ['#E58B45', '#C86A2A'] },
+    dark: { color: '#E89A55', soft: 'rgba(232,154,85,0.16)', on: '#1A0D03', grad: ['#F2AE6E', '#D4813C'] },
+  },
+]
+
+/** @deprecated 旧「纸本」强调色，已闲置，不再在界面中展示 */
 export const ACCENT_OPTIONS: AccentOption[] = [
   {
     id: 'teal',
@@ -335,10 +385,12 @@ export function applyAccent(
   kind: ThemeMode,
 ): ThemeColors {
   if (accentId === 'theme') return colors
+  const options = palette.id.startsWith('clean') ? CLEAN_ACCENT_OPTIONS : ACCENT_OPTIONS
   const option =
-    ACCENT_OPTIONS.find((item) => item.id === accentId) ??
-    ACCENT_OPTIONS.find((item) => item.id === palette.defaultAccent) ??
-    ACCENT_OPTIONS[0]
+    options.find((item) => item.id === accentId) ??
+    options.find((item) => item.id === palette.defaultAccent) ??
+    options[0]
+  if (!option) return colors
   const variant = kind === 'dark' ? option.dark : option.light
   return {
     ...colors,
@@ -353,7 +405,8 @@ export function applyAccent(
   }
 }
 
-export const THEME_PALETTES: ThemePalette[] = [
+/** 旧「纸本」调色板：保留定义但已闲置，不再在界面中展示 */
+export const LEGACY_THEME_PALETTES: ThemePalette[] = [
   {
     id: 'paper',
     name: '湖工纸本',
@@ -387,6 +440,10 @@ export const THEME_PALETTES: ThemePalette[] = [
       redSoft: '#F5E5E1',
       sky: '#5E8179',
       skySoft: '#E7EFEB',
+      violet: '#6B5E8A',
+      violetSoft: '#ECE8F2',
+      teal: '#3F7F7C',
+      tealSoft: '#E3EFEF',
       onAccent: '#F8F4EB',
       overlay: 'rgba(20,30,24,0.36)',
       shadow: '#213A31',
@@ -438,6 +495,10 @@ export const THEME_PALETTES: ThemePalette[] = [
       redSoft: 'rgba(219,122,107,0.16)',
       sky: '#8AB0A6',
       skySoft: 'rgba(138,176,166,0.16)',
+      violet: '#A99BD0',
+      violetSoft: 'rgba(169,155,208,0.16)',
+      teal: '#86B8B5',
+      tealSoft: 'rgba(134,184,181,0.16)',
       onAccent: '#10231C',
       overlay: 'rgba(0,0,0,0.50)',
       shadow: '#000000',
@@ -489,6 +550,10 @@ export const THEME_PALETTES: ThemePalette[] = [
       redSoft: '#F5E5E1',
       sky: '#4E7F94',
       skySoft: '#E3EEF3',
+      violet: '#6C5E96',
+      violetSoft: '#EAE7F3',
+      teal: '#2F7F86',
+      tealSoft: '#DFEEEF',
       onAccent: '#F7FBFA',
       overlay: 'rgba(18,32,34,0.36)',
       shadow: '#22434A',
@@ -540,6 +605,10 @@ export const THEME_PALETTES: ThemePalette[] = [
       redSoft: 'rgba(219,122,107,0.16)',
       sky: '#8AB0AE',
       skySoft: 'rgba(138,176,174,0.16)',
+      violet: '#A99BD0',
+      violetSoft: 'rgba(169,155,208,0.16)',
+      teal: '#86B8B5',
+      tealSoft: 'rgba(134,184,181,0.16)',
       onAccent: '#0E241E',
       overlay: 'rgba(0,0,0,0.50)',
       shadow: '#000000',
@@ -560,9 +629,132 @@ export const THEME_PALETTES: ThemePalette[] = [
   },
 ]
 
-export const DEFAULT_PALETTE_ID: ThemePaletteId = 'paper'
-export const DEFAULT_LIGHT_PALETTE_ID: ThemePaletteId = 'paper'
-export const DEFAULT_DARK_PALETTE_ID: ThemePaletteId = 'paperNight'
+/**
+ * 方案 A「清透湖蓝」：白色实心卡片 + 大而软的投影 + 湖蓝主色。
+ * 浅色 / 深色各一套，跟随系统自动切换。
+ */
+export const CLEAN_PALETTES: ThemePalette[] = [
+  {
+    id: 'clean',
+    name: '清透湖蓝',
+    en: 'Clear Lake',
+    tagline: '默认 · 清透湖蓝 · 浅色',
+    kind: 'light',
+    defaultAccent: 'lake',
+    swatches: ['#EDF4FB', '#FFFFFF', '#1E7BDB', '#16202C'],
+    preview: {
+      bg: '#EDF4FB',
+      surface: '#FFFFFF',
+      hero: ['#4B9CF0', '#1E7BDB', '#155FAE'],
+      accent: '#1E7BDB',
+      text: '#16202C',
+    },
+    colors: {
+      background: '#EDF4FB',
+      canvas: ['#EDF4FB', '#F5F8FC', '#F3F6FA'],
+      surface: '#FFFFFF',
+      surfaceAlt: '#F1F4F8',
+      text: '#16202C',
+      muted: '#687687',
+      subtle: '#9AA5B3',
+      line: 'rgba(22,40,66,0.07)',
+      indigo: '#1E7BDB',
+      indigoSoft: '#E7F1FD',
+      green: '#1C9C77',
+      greenSoft: '#E4F5EE',
+      amber: '#C07A17',
+      red: '#D45B47',
+      redSoft: '#FBE7E3',
+      sky: '#1E7BDB',
+      skySoft: '#E7F1FD',
+      violet: '#6B5BD2',
+      violetSoft: '#EEECFB',
+      teal: '#128A94',
+      tealSoft: '#E1F4F5',
+      onAccent: '#FFFFFF',
+      overlay: 'rgba(14,25,42,0.36)',
+      shadow: '#0B1F3A',
+      todayTint: '#E7F1FD',
+      hero: ['#4B9CF0', '#1E7BDB', '#155FAE'],
+      accent: '#1E7BDB',
+      accentSoft: '#E7F1FD',
+      glass: '#FFFFFF',
+      glassStrong: '#FFFFFF',
+      glassBorder: 'rgba(22,40,66,0.07)',
+      glassHighlight: 'rgba(255,255,255,0.0)',
+      navBg: '#FFFFFF',
+      navBorder: 'rgba(22,40,66,0.06)',
+      glow1: 'rgba(30,123,219,0)',
+      glow2: 'rgba(30,123,219,0)',
+      heroShadow: 'rgba(23,43,77,0.16)',
+    },
+  },
+  {
+    id: 'cleanNight',
+    name: '湖蓝夜色',
+    en: 'Lake Night',
+    tagline: '默认 · 湖蓝夜色 · 深色',
+    kind: 'dark',
+    defaultAccent: 'lake',
+    swatches: ['#0D131A', '#171D25', '#4FA3F5', '#E9EEF4'],
+    preview: {
+      bg: '#0D131A',
+      surface: '#171D25',
+      hero: ['#6BB4F7', '#4FA3F5', '#3A8FE6'],
+      accent: '#4FA3F5',
+      text: '#E9EEF4',
+    },
+    colors: {
+      background: '#0D131A',
+      canvas: ['#111A24', '#0D131A', '#0B1016'],
+      surface: '#171D25',
+      surfaceAlt: '#1F2732',
+      text: '#E9EEF4',
+      muted: '#8C99A8',
+      subtle: '#69778A',
+      line: 'rgba(255,255,255,0.07)',
+      indigo: '#4FA3F5',
+      indigoSoft: 'rgba(79,163,245,0.16)',
+      green: '#3DBE97',
+      greenSoft: 'rgba(61,190,151,0.14)',
+      amber: '#E3A24B',
+      red: '#E2776A',
+      redSoft: 'rgba(226,119,106,0.15)',
+      sky: '#4FA3F5',
+      skySoft: 'rgba(79,163,245,0.16)',
+      violet: '#9C8CF0',
+      violetSoft: 'rgba(156,140,240,0.15)',
+      teal: '#3BB8C4',
+      tealSoft: 'rgba(59,184,196,0.14)',
+      onAccent: '#08131F',
+      overlay: 'rgba(0,0,0,0.5)',
+      shadow: '#000000',
+      todayTint: 'rgba(79,163,245,0.12)',
+      hero: ['#6BB4F7', '#4FA3F5', '#3A8FE6'],
+      accent: '#4FA3F5',
+      accentSoft: 'rgba(79,163,245,0.16)',
+      glass: '#171D25',
+      glassStrong: '#171D25',
+      glassBorder: 'rgba(255,255,255,0.07)',
+      glassHighlight: 'rgba(255,255,255,0.0)',
+      navBg: '#171D25',
+      navBorder: 'rgba(255,255,255,0.06)',
+      glow1: 'rgba(79,163,245,0)',
+      glow2: 'rgba(79,163,245,0)',
+      heroShadow: 'rgba(0,0,0,0.4)',
+    },
+  },
+]
+
+/** 全部调色板（含已闲置的旧纸本体系），仅用于查找与旧数据迁移 */
+export const THEME_PALETTES: ThemePalette[] = [
+  ...CLEAN_PALETTES,
+  ...LEGACY_THEME_PALETTES,
+]
+
+export const DEFAULT_PALETTE_ID: ThemePaletteId = 'clean'
+export const DEFAULT_LIGHT_PALETTE_ID: ThemePaletteId = 'clean'
+export const DEFAULT_DARK_PALETTE_ID: ThemePaletteId = 'cleanNight'
 
 export const LEGACY_PALETTE_MIGRATION: Record<LegacyThemePaletteId, ThemePaletteId> = {
   fresh: 'ocean',
@@ -589,7 +781,8 @@ export const AURORA_COLORS: ThemeColors = THEME_PALETTES.find((item) => item.id 
 export const lightColors: ThemeColors = OCEAN_COLORS
 export const darkColors: ThemeColors = AURORA_COLORS
 
-export const lightCourseColors: CourseColor[] = [
+/** @deprecated 旧纸本课程色，已闲置 */
+export const LEGACY_LIGHT_COURSE_COLORS: CourseColor[] = [
   { bg: '#DCE8E0', text: '#24463C', bar: '#3C6B5B' },
   { bg: '#F0E2D5', text: '#6B3F26', bar: '#B66A35' },
   { bg: '#E4E0EC', text: '#473D60', bar: '#71608F' },
@@ -600,7 +793,8 @@ export const lightCourseColors: CourseColor[] = [
   { bg: '#EFE5CF', text: '#634B22', bar: '#A47A37' },
 ]
 
-export const darkCourseColors: CourseColor[] = [
+/** @deprecated 旧纸本课程色，已闲置 */
+export const LEGACY_DARK_COURSE_COLORS: CourseColor[] = [
   { bg: '#25382F', text: '#D8E9DF', bar: '#78A68F' },
   { bg: '#3D2C20', text: '#F0DDD0', bar: '#C68B5E' },
   { bg: '#2F2A3D', text: '#E4DEF1', bar: '#9B87BC' },
@@ -609,6 +803,30 @@ export const darkCourseColors: CourseColor[] = [
   { bg: '#3B2828', text: '#EEDBDA', bar: '#C27A71' },
   { bg: '#2C3629', text: '#DEE7D7', bar: '#8EA87A' },
   { bg: '#3B3221', text: '#EDE1C7', bar: '#C29856' },
+]
+
+/** 清透湖蓝 · 浅色课程色（粉彩底 + 深色字） */
+export const lightCourseColors: CourseColor[] = [
+  { bg: '#E3EEFD', text: '#1C5FAE', bar: '#1E7BDB' },
+  { bg: '#DFF3EA', text: '#1A7A5C', bar: '#1C9C77' },
+  { bg: '#FBEEDB', text: '#9A6210', bar: '#C07A17' },
+  { bg: '#ECE9FB', text: '#5848C0', bar: '#6B5BD2' },
+  { bg: '#DDF2F4', text: '#0E7780', bar: '#128A94' },
+  { bg: '#FBE5E1', text: '#A8473A', bar: '#D45B47' },
+  { bg: '#E1F0F8', text: '#1B6E93', bar: '#2A93C4' },
+  { bg: '#F3E8F6', text: '#7C3F8C', bar: '#A55BB8' },
+]
+
+/** 清透湖蓝 · 深色课程色（半透明底 + 浅色字） */
+export const darkCourseColors: CourseColor[] = [
+  { bg: 'rgba(79,163,245,0.20)', text: '#B4D5FB', bar: '#4FA3F5' },
+  { bg: 'rgba(61,190,151,0.18)', text: '#9FE3CE', bar: '#3DBE97' },
+  { bg: 'rgba(227,162,75,0.18)', text: '#F0C687', bar: '#E3A24B' },
+  { bg: 'rgba(156,140,240,0.20)', text: '#C9BEFA', bar: '#9C8CF0' },
+  { bg: 'rgba(59,184,196,0.18)', text: '#A6E2E8', bar: '#3BB8C4' },
+  { bg: 'rgba(226,119,106,0.18)', text: '#F3B3AA', bar: '#E2776A' },
+  { bg: 'rgba(56,160,205,0.18)', text: '#A6D6EF', bar: '#389FCC' },
+  { bg: 'rgba(170,100,196,0.20)', text: '#DDB8EC', bar: '#AA64C4' },
 ]
 
 export const colors = lightColors

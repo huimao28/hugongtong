@@ -15,8 +15,8 @@ import {
 import { AmbientBackground } from '../components/AmbientBackground'
 import { AnnouncementHost } from '../components/AnnouncementHost'
 import { AppAlertHost } from '../components/AppDialog'
-import { ClassGuardBridge } from '../components/ClassGuardBridge'
 import { EhallSyncBridges } from '../components/EhallSyncBridges'
+import { LiveUpdatesBridge } from '../components/LiveUpdatesBridge'
 import { GlassBackdropProvider } from '../components/PaperUI'
 import { UpdateDialog } from '../components/UpdateDialog'
 import { ToastHost } from '../components/Toast'
@@ -25,6 +25,9 @@ import { ChargeProvider } from '../state/ChargeProvider'
 import { LaundryProvider } from '../state/LaundryProvider'
 import { ThemeProvider, useTheme } from '../state/ThemeProvider'
 import { UtilityProvider } from '../state/UtilityProvider'
+
+// 冷启动深链到根级页面时，在目标页前垫一个 index，返回可回到首页而不是直接退出
+export const unstable_settings = { anchor: 'index' }
 
 function AppShell() {
   const { mode, colors } = useTheme()
@@ -90,7 +93,7 @@ function AppShell() {
               }}
             />
             <EhallSyncBridges />
-            <ClassGuardBridge />
+            <LiveUpdatesBridge />
             <UpdateDialog />
             <AnnouncementHost />
             <ToastHost />

@@ -1279,7 +1279,7 @@ const styles = StyleSheet.create({
     marginTop: 10,
     color: WEB_TEXT,
     fontSize: 14,
-    fontFamily: 'serif',
+    fontFamily: 'sans-serif',
     fontWeight: '800',
   },
   errorText: {

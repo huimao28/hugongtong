@@ -31,10 +31,9 @@ export const PAPER_TYPE = {
   micro: 10,
 } as const
 
-// 内嵌的思源宋体子集：android/app/src/main/assets/fonts/PaperSerif.otf（RN 按 <族名>.otf / <族名>_bold.otf 取字形）。
-// 以前写成 Android 通用族名 'serif'，国产 ROM 没有中文衬线字形时会整体回退成系统黑体。
+// 清透湖蓝：全站改用系统无衬线字体（旧的思源宋体 PaperSerif 已闲置，不再引用）
 export const PAPER_FONT = {
-  display: 'PaperSerif',
+  display: 'sans-serif',
   body: 'sans-serif',
   label: 'sans-serif-medium',
   numeric: 'sans-serif-medium',

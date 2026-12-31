@@ -14,6 +14,7 @@ import * as L from '../services/life798'
 import { clearDeepSeekSession } from '../services/deepseek'
 import * as Q from '../services/qzhq'
 import * as EM from '../utils/elecMeters'
+import { AppState } from 'react-native'
 
 const QZHQ_KEY = 'hgt.qzhq.v1'
 const HBEU_KEY = 'hgt.hbeu.v1'
@@ -22,6 +23,8 @@ const DEVICES_KEY = 'hgt.utility.devices.v1'
 const ROOM_KEY = 'hgt.utility.room.v1'
 const ELEC_METERS_KEY = 'hgt.utility.elecMeters.v1'
 const PROVIDER_KEY = 'hgt.utility.provider.v1'
+const LIFE798_KINDS_KEY = 'hgt.life798.deviceKinds.v1'
+const EMPTY_LIFE798_KINDS: Record<string, L.Life798WaterKind> = {}
 
 export type UtilityProviderId = 'qzhq' | 'life798'
 
@@ -60,12 +63,13 @@ export interface ActiveWater {
   snCode: string
   timeIds?: string
   startedAt: number
-  phase: 'starting' | 'running' | 'stopping'
+  phase: 'starting' | 'running' | 'stopping' | 'unverified'
 }
 
 export interface WaterResult {
   slot: UtilitySlot
-  amount: number
+  /** null = 费用待确认（已确认关闭，但费用暂时没查到） */
+  amount: number | null
   durationSeconds: number
   fishTime?: string
   at: number
@@ -136,6 +140,8 @@ interface UtilityContextValue {
   logoutEhall: () => Promise<void>
   refreshStatus: (slot: UtilitySlot) => Promise<void>
   refreshAllStatuses: () => Promise<void>
+  /** 用户手动确认「我已关闭」：直接结束本机的进行中/待确认记录（不改变服务端订单） */
+  dismissWater: (slot: UtilitySlot) => void
   bindDevice: (slot: UtilitySlot, qrText: string) => Promise<BoundDevice>
   unbindDevice: (slot: UtilitySlot) => Promise<void>
   renameDevice: (slot: UtilitySlot, name: string) => Promise<void>
@@ -170,6 +176,9 @@ interface UtilityContextValue {
   life798: L.Life798Session | null
   life798Captcha: L.Life798Captcha | null
   life798Devices: L.Life798Device[]
+  /** 当前账号手动设置的 798 设备类型（覆盖自动识别） */
+  life798KindOverrides: Record<string, L.Life798WaterKind>
+  setLife798DeviceKind: (deviceId: string, kind: L.Life798WaterKind | null) => Promise<void>
   life798Statuses: Record<string, boolean | null | undefined>
   life798Wallet: L.Life798Wallet | null
   life798Bills: L.Life798Bill[]
@@ -187,12 +196,19 @@ interface UtilityContextValue {
   removeLife798Device: (deviceId: string) => Promise<void>
   startLife798: (deviceId: string, kind: L.Life798WaterKind) => Promise<void>
   stopLife798: (deviceId: string, kind: L.Life798WaterKind) => Promise<void>
+  /** 用户手动确认「我已关闭」：解除 798 的全局单活动锁 */
+  dismissLife798Active: () => void
 }
 
 const UtilityContext = createContext<UtilityContextValue | null>(null)
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/** 写请求超时 / 网络异常 / 返回结构异常：结果未确认（设备可能已经动作） */
+function isUncertainError(err: unknown): boolean {
+  return err instanceof Error && /未确认|超时|网络异常|网络请求失败/.test(err.message)
 }
 
 function life798Message(err: unknown, fallback: string): string {
@@ -230,7 +246,10 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
   const [provider, setProviderState] = useState<UtilityProviderId>('qzhq')
   const [life798, setLife798] = useState<L.Life798Session | null>(null)
   const [life798Captcha, setLife798Captcha] = useState<L.Life798Captcha | null>(null)
-  const [life798Devices, setLife798Devices] = useState<L.Life798Device[]>([])
+  const [life798RawDevices, setLife798RawDevices] = useState<L.Life798Device[]>([])
+  const [life798KindOverrides, setLife798KindOverrides] = useState<
+    Record<string, Record<string, L.Life798WaterKind>>
+  >({})
   const [life798Statuses, setLife798Statuses] = useState<Record<string, boolean | null | undefined>>({})
   const [life798Wallet, setLife798Wallet] = useState<L.Life798Wallet | null>(null)
   const [life798Bills, setLife798Bills] = useState<L.Life798Bill[]>([])
@@ -250,9 +269,11 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
   const activeElecIdRef = useRef('')
   const elecDataRef = useRef<Record<string, EM.ElecData>>({})
   const elecErrorsRef = useRef<Record<string, string>>({})
-  const stopGuardsRef = useRef<
-    Partial<Record<UtilitySlot, { timeIds?: string; until: number }>>
-  >({})
+  // 只记录「刚关闭那一单的 timeIds」，同 timeIds 的旧状态才屏蔽；不再用 120s 时间窗
+  const stopGuardsRef = useRef<Partial<Record<UtilitySlot, string>>>({})
+  const uncertainRef = useRef<Partial<Record<UtilitySlot, number>>>({})
+  const life798KindOverridesRef = useRef<Record<string, Record<string, L.Life798WaterKind>>>({})
+  const life798CommandRef = useRef<'starting' | 'stopping' | null>(null)
 
   useEffect(() => {
     hbeuRef.current = hbeu
@@ -285,7 +306,7 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false
     ;(async () => {
-      const [storedQ, storedH, storedDevices, storedRoom, storedEhall, storedProvider, storedLife798, storedMeters] =
+      const [storedQ, storedH, storedDevices, storedRoom, storedEhall, storedProvider, storedLife798, storedMeters, storedKinds] =
         await Promise.all([
           AsyncStorage.getItem(QZHQ_KEY),
           AsyncStorage.getItem(HBEU_KEY),
@@ -295,8 +316,27 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
           AsyncStorage.getItem(PROVIDER_KEY),
           L.loadLife798Session(),
           AsyncStorage.getItem(ELEC_METERS_KEY),
+          AsyncStorage.getItem(LIFE798_KINDS_KEY),
         ])
       if (cancelled) return
+      if (storedKinds) {
+        try {
+          const parsed = JSON.parse(storedKinds) as Record<string, Record<string, unknown>>
+          const clean: Record<string, Record<string, L.Life798WaterKind>> = {}
+          for (const [uid, map] of Object.entries(parsed || {})) {
+            if (!map || typeof map !== 'object') continue
+            const entry: Record<string, L.Life798WaterKind> = {}
+            for (const [deviceId, kind] of Object.entries(map)) {
+              if (kind === 'bath' || kind === 'drink') entry[deviceId] = kind
+            }
+            if (Object.keys(entry).length) clean[uid] = entry
+          }
+          life798KindOverridesRef.current = clean
+          setLife798KindOverrides(clean)
+        } catch {
+          /* 忽略损坏的设备类型记忆 */
+        }
+      }
       setEhallLogged(storedEhall === '1')
       if (storedProvider === 'life798') setProviderState('life798')
       if (storedLife798) {
@@ -344,10 +384,38 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  const updateActive = useCallback((slot: UtilitySlot, value: ActiveWater | null) => {
+    const next = { ...activeRef.current }
+    if (value) next[slot] = value
+    else delete next[slot]
+    activeRef.current = next
+    setActive(next)
+  }, [])
+
+  const dismissWater = useCallback(
+    (slot: UtilitySlot) => {
+      const cur = activeRef.current[slot]
+      if (cur?.phase === 'stopping') return
+      if (cur?.timeIds) stopGuardsRef.current[slot] = cur.timeIds
+      uncertainRef.current[slot] = 0
+      updateActive(slot, null)
+      setStatuses((prev) => ({
+        ...prev,
+        [slot]: { state: 'idle', message: '已在本机结束记录', at: Date.now() },
+      }))
+    },
+    [updateActive],
+  )
+
   const clearQzhqSession = useCallback(async () => {
+    qzhqRef.current = null
     setQzhq(null)
     setBills([])
     setStatuses({})
+    activeRef.current = {}
+    setActive({})
+    stopGuardsRef.current = {}
+    uncertainRef.current = {}
     setQzhqError('趣智登录已过期，请重新登录。')
     await AsyncStorage.removeItem(QZHQ_KEY).catch(() => undefined)
   }, [])
@@ -360,16 +428,25 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
   const loginQzhq = useCallback(async (phone: string, code: string) => {
     setQzhqError(null)
     const session = await Q.smsLoginQzhq(phone, code)
+    qzhqRef.current = session
+    // 新会话不继承旧会话残留的进行中/待确认记录
+    activeRef.current = {}
+    setActive({})
+    stopGuardsRef.current = {}
+    uncertainRef.current = {}
     setQzhq(session)
     await AsyncStorage.setItem(QZHQ_KEY, JSON.stringify(session)).catch(() => undefined)
   }, [])
 
   const logoutQzhq = useCallback(async () => {
+    qzhqRef.current = null
     setQzhq(null)
     setBills([])
     setStatuses({})
+    activeRef.current = {}
     setActive({})
     stopGuardsRef.current = {}
+    uncertainRef.current = {}
     setQzhqError(null)
     await AsyncStorage.removeItem(QZHQ_KEY).catch(() => undefined)
   }, [])
@@ -642,16 +719,26 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
   )
 
   const clearLife798SessionState = useCallback(async (message: string | null = null) => {
+    const uid = life798Ref.current?.uid
     life798Ref.current = null
     life798ActiveRef.current = null
+    life798CommandRef.current = null
     setLife798(null)
-    setLife798Devices([])
+    setLife798RawDevices([])
     setLife798Statuses({})
     setLife798Wallet(null)
     setLife798Bills([])
     setLife798Stats(null)
     setLife798Active(null)
     setLife798Error(message)
+    // 退出当前账号时清掉它的设备类型记忆，避免换号串用
+    if (uid && life798KindOverridesRef.current[uid]) {
+      const next = { ...life798KindOverridesRef.current }
+      delete next[uid]
+      life798KindOverridesRef.current = next
+      setLife798KindOverrides(next)
+      void AsyncStorage.setItem(LIFE798_KINDS_KEY, JSON.stringify(next)).catch(() => undefined)
+    }
     await L.clearLife798Session()
   }, [])
 
@@ -666,14 +753,32 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
         L.fetchLife798Bills(session).catch(() => null),
       ])
       if (life798Ref.current?.token !== session.token) return
-      setLife798Devices(devices)
+      setLife798RawDevices(devices)
+      // 清理已不在收藏列表里的设备类型记忆
+      const overrides = life798KindOverridesRef.current[session.uid]
+      if (overrides && Object.keys(overrides).length) {
+        const valid = new Set(devices.map((item) => item.id))
+        const kept: Record<string, L.Life798WaterKind> = {}
+        for (const [id, kind] of Object.entries(overrides)) if (valid.has(id)) kept[id] = kind
+        if (Object.keys(kept).length !== Object.keys(overrides).length) {
+          const next = { ...life798KindOverridesRef.current }
+          if (Object.keys(kept).length) next[session.uid] = kept
+          else delete next[session.uid]
+          life798KindOverridesRef.current = next
+          setLife798KindOverrides(next)
+          void AsyncStorage.setItem(LIFE798_KINDS_KEY, JSON.stringify(next)).catch(() => undefined)
+        }
+      }
       setLife798Wallet(walletResult)
       if (billsResult) {
         setLife798Bills(billsResult.bills)
         setLife798Stats(billsResult.stats)
       }
       setLife798Error(null)
-      const statusTargets = devices.filter((item) => item.kind !== 'drink').slice(0, 8)
+      const uidOverrides = life798KindOverridesRef.current[session.uid] ?? EMPTY_LIFE798_KINDS
+      const statusTargets = devices
+        .filter((item) => (uidOverrides[item.id] ?? item.kind) !== 'drink')
+        .slice(0, 8)
       if (statusTargets.length) {
         const entries = await Promise.all(
           statusTargets.map(async (device) => {
@@ -707,6 +812,42 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
     if (!hydrated || !life798) return
     void refreshLife798()
   }, [hydrated, life798, refreshLife798])
+
+  /** 手动设置（或恢复自动识别：kind=null）某台 798 设备的类型，按账号分区保存在本机 */
+  const setLife798DeviceKind = useCallback(
+    async (deviceId: string, kind: L.Life798WaterKind | null) => {
+      const uid = life798Ref.current?.uid
+      if (!uid) return
+      const current = { ...(life798KindOverridesRef.current[uid] ?? {}) }
+      if (kind) current[deviceId] = kind
+      else delete current[deviceId]
+      const next = { ...life798KindOverridesRef.current }
+      if (Object.keys(current).length) next[uid] = current
+      else delete next[uid]
+      life798KindOverridesRef.current = next
+      setLife798KindOverrides(next)
+      await AsyncStorage.setItem(LIFE798_KINDS_KEY, JSON.stringify(next)).catch(() => undefined)
+    },
+    [],
+  )
+
+  const currentUid = life798?.uid ?? ''
+  const currentKindOverrides = life798KindOverrides[currentUid] ?? EMPTY_LIFE798_KINDS
+  // 设备最终类型优先级：手动设置 > 自动识别（字段/名称）> 账单历史反推 > 未识别（unknown）
+  const life798Devices = useMemo<L.Life798Device[]>(() => {
+    const billKinds: Record<string, L.Life798WaterKind> = {}
+    for (const bill of life798Bills) {
+      if (bill.deviceId && !billKinds[bill.deviceId]) billKinds[bill.deviceId] = bill.kind
+    }
+    return life798RawDevices.map((device) => {
+      if (device.kind !== 'unknown') return device
+      const manual = currentKindOverrides[device.id]
+      if (manual) return { ...device, kind: manual }
+      const fromBill = billKinds[device.id]
+      if (fromBill) return { ...device, kind: fromBill }
+      return device
+    })
+  }, [life798RawDevices, life798Bills, currentKindOverrides])
 
   const setProvider = useCallback(async (next: UtilityProviderId) => {
     setProviderState(next)
@@ -770,6 +911,7 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
       }
       try {
         await L.setLife798Favorite(session, deviceId, true)
+        await setLife798DeviceKind(deviceId, null)
         await refreshLife798()
       } catch (err) {
         if (err instanceof L.Life798Error && err.authInvalid) {
@@ -778,14 +920,39 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
         throw err
       }
     },
-    [clearLife798SessionState, refreshLife798],
+    [clearLife798SessionState, refreshLife798, setLife798DeviceKind],
   )
+
+  const clearLife798Active = useCallback(() => {
+    life798ActiveRef.current = null
+    setLife798Active(null)
+  }, [])
+
+  const dismissLife798Active = useCallback(() => {
+    if (life798CommandRef.current) return
+    const active = life798ActiveRef.current
+    life798ActiveRef.current = null
+    setLife798Active(null)
+    if (active) {
+      setLife798Statuses((prev) => ({ ...prev, [active.deviceId]: true }))
+    }
+    setTimeout(() => {
+      void refreshLife798()
+    }, 800)
+  }, [refreshLife798])
 
   const startLife798 = useCallback(
     async (deviceId: string, kind: L.Life798WaterKind) => {
       const session = life798Ref.current
       if (!session) throw new L.Life798Error('请先登录慧生活798。')
-      if (life798ActiveRef.current) throw new L.Life798Error('已有设备正在使用，请先停止。')
+      if (life798CommandRef.current) throw new L.Life798Error('正在处理中，请稍候再试。')
+      if (life798ActiveRef.current) {
+        if (life798ActiveRef.current.deviceId === deviceId) {
+          throw new L.Life798Error('这台设备正在使用中，请先停止。')
+        }
+        throw new L.Life798Error('另一台设备正在使用中，如已停水稍等几秒会自动解除。')
+      }
+      life798CommandRef.current = 'starting'
       try {
         await L.startLife798Device(session, deviceId, kind)
         const active: Life798Active = { deviceId, kind, startedAt: Date.now() }
@@ -797,6 +964,8 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
           await clearLife798SessionState(err.message)
         }
         throw err
+      } finally {
+        life798CommandRef.current = null
       }
     },
     [clearLife798SessionState],
@@ -806,10 +975,11 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
     async (deviceId: string, kind: L.Life798WaterKind) => {
       const session = life798Ref.current
       if (!session) throw new L.Life798Error('请先登录慧生活798。')
+      if (life798CommandRef.current) throw new L.Life798Error('正在处理中，请稍候再试。')
+      life798CommandRef.current = 'stopping'
       try {
         await L.stopLife798Device(session, deviceId, kind)
-        life798ActiveRef.current = null
-        setLife798Active(null)
+        clearLife798Active()
         setLife798Statuses((prev) => ({ ...prev, [deviceId]: true }))
         setTimeout(() => {
           void refreshLife798()
@@ -819,41 +989,76 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
           await clearLife798SessionState(err.message)
         }
         throw err
+      } finally {
+        life798CommandRef.current = null
       }
     },
-    [clearLife798SessionState, refreshLife798],
+    [clearLife798Active, clearLife798SessionState, refreshLife798],
   )
 
+  // 798 进行中会话对账：洗浴与饮水一视同仁；idle:null / 接口异常也计入；超过最大时长强制解除，
+  // 不再出现「设备早停了但全局锁一直卡着、其他设备都不能用」
   useEffect(() => {
-    if (!hydrated || !life798Active) return undefined
+    if (!hydrated || !life798 || !life798Active) return undefined
     const active = life798Active
-    if (active.kind !== 'bath') return undefined
+    const session = life798
+    let cancelled = false
     let idleStreak = 0
-    const timer = setInterval(() => {
-      const session = life798Ref.current
-      if (!session) return
-      void L.fetchLife798DeviceStatus(session, active.deviceId)
-        .then((status) => {
+    let uncertainStreak = 0
+    const isBath = active.kind === 'bath'
+    const maxMs = isBath ? 90 * 60 * 1000 : 15 * 60 * 1000
+    const idleNeeded = isBath ? 2 : 4
+    const minElapsed = isBath ? 10000 : 45000
+    const finish = () => {
+      if (life798ActiveRef.current !== active) return
+      life798ActiveRef.current = null
+      setLife798Active(null)
+      setTimeout(() => {
+        void refreshLife798()
+      }, 1200)
+    }
+    const check = async () => {
+      if (cancelled || life798ActiveRef.current !== active) return
+      if (life798Ref.current?.token !== session.token) return
+      const elapsed = Date.now() - active.startedAt
+      if (elapsed > maxMs) {
+        finish()
+        return
+      }
+      try {
+        const status = await L.fetchLife798DeviceStatus(session, active.deviceId)
+        if (cancelled || life798ActiveRef.current !== active) return
+        if (status.idle === null) {
+          uncertainStreak += 1
+          idleStreak = 0
+        } else {
+          uncertainStreak = 0
           setLife798Statuses((prev) => ({ ...prev, [active.deviceId]: status.idle }))
           if (status.idle) idleStreak += 1
           else idleStreak = 0
-          if (
-            status.idle &&
-            idleStreak >= 2 &&
-            Date.now() - active.startedAt > 10000 &&
-            life798ActiveRef.current?.deviceId === active.deviceId
-          ) {
-            life798ActiveRef.current = null
-            setLife798Active(null)
-            setTimeout(() => {
-              void refreshLife798()
-            }, 1200)
-          }
-        })
-        .catch(() => undefined)
+        }
+        if ((status.idle === true && idleStreak >= idleNeeded && elapsed > minElapsed) || uncertainStreak >= 3) {
+          finish()
+        }
+      } catch (err) {
+        if (cancelled || life798ActiveRef.current !== active) return
+        if (err instanceof L.Life798Error && err.authInvalid) {
+          await clearLife798SessionState(err.message)
+          return
+        }
+        uncertainStreak += 1
+        if (uncertainStreak >= 4) finish()
+      }
+    }
+    void check()
+    const timer = setInterval(() => {
+      void check()
     }, 7000)
-    return () => clearInterval(timer)
-  }, [hydrated, life798Active, refreshLife798])
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [hydrated, life798, life798Active, refreshLife798, clearLife798SessionState])
 
   const refreshStatus = useCallback(
     async (slot: UtilitySlot) => {
@@ -869,48 +1074,58 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
       }
       try {
         const rawStatus = await Q.fetchQzhqDeviceStatus(device.snCode, session)
-        const guard = stopGuardsRef.current[slot]
-        const recentlyStopped =
-          Boolean(guard) &&
-          (Date.now() < guard!.until || (Boolean(rawStatus.timeIds) && rawStatus.timeIds === guard!.timeIds))
-        const raw =
-          rawStatus.state === 'mine' && recentlyStopped
-            ? { ...rawStatus, state: 'idle' as const, timeIds: undefined }
-            : rawStatus
-        if (guard && !recentlyStopped) delete stopGuardsRef.current[slot]
+        // 请求在途期间会话或绑定变了：丢弃这次结果
+        if (qzhqRef.current !== session) return
+        if (devicesRef.current[slot]?.snCode !== device.snCode) return
+        const guardTimeIds = stopGuardsRef.current[slot]
+        let raw = rawStatus
+        if (rawStatus.state === 'mine' && guardTimeIds && rawStatus.timeIds === guardTimeIds) {
+          // 刚关闭的那一单：服务端延迟收敛时当作空闲，不重建 active；只按 timeIds 匹配
+          raw = { ...rawStatus, state: 'idle', timeIds: undefined }
+        } else if (rawStatus.state === 'mine' && guardTimeIds) {
+          delete stopGuardsRef.current[slot]
+        }
         const currentActive = activeRef.current[slot]
         if (raw.state === 'mine') {
-          setActive((prev) => {
-            if (prev[slot] && prev[slot]?.phase !== 'stopping') {
-              return {
-                ...prev,
-                [slot]: { ...prev[slot]!, timeIds: raw.timeIds ?? prev[slot]!.timeIds },
-              }
+          uncertainRef.current[slot] = 0
+          if (!currentActive) {
+            updateActive(slot, {
+              slot,
+              snCode: device.snCode,
+              timeIds: raw.timeIds,
+              startedAt: Date.now(),
+              phase: 'running',
+            })
+          } else if (
+            (currentActive.phase === 'running' || currentActive.phase === 'unverified') &&
+            raw.timeIds &&
+            raw.timeIds !== currentActive.timeIds
+          ) {
+            updateActive(slot, { ...currentActive, timeIds: raw.timeIds, phase: 'running' })
+          }
+        } else if (raw.state === 'idle') {
+          uncertainRef.current[slot] = 0
+          if (
+            currentActive &&
+            (currentActive.phase === 'running' ||
+              currentActive.phase === 'unverified' ||
+              currentActive.phase === 'stopping')
+          ) {
+            // 服务端明确空闲：不管 timeIds 对不对得上，都说明水已停
+            updateActive(slot, null)
+          }
+        } else if (currentActive) {
+          // busy（非本人）/ offline：不再让本地 running 永远压过服务端事实；
+          // 连续多次仍看不到「本人正在使用」就自动释放（或超过 180 分钟硬上限）
+          const streak = (uncertainRef.current[slot] ?? 0) + 1
+          uncertainRef.current[slot] = streak
+          const maxMs = 180 * 60 * 1000
+          if (streak >= 4 || Date.now() - currentActive.startedAt > maxMs) {
+            if (currentActive.phase === 'running' || currentActive.phase === 'unverified') {
+              uncertainRef.current[slot] = 0
+              updateActive(slot, null)
             }
-            if (prev[slot]?.phase === 'stopping') return prev
-            return {
-              ...prev,
-              [slot]: {
-                slot,
-                snCode: device.snCode,
-                timeIds: raw.timeIds,
-                startedAt: Date.now(),
-                phase: 'running',
-              },
-            }
-          })
-        } else if (raw.state === 'idle' && currentActive && currentActive.phase === 'running') {
-          setActive((prev) => {
-            const next = { ...prev }
-            delete next[slot]
-            return next
-          })
-        } else if (raw.state === 'busy' && currentActive && currentActive.phase === 'starting') {
-          setActive((prev) => {
-            const next = { ...prev }
-            delete next[slot]
-            return next
-          })
+          }
         }
         setStatuses((prev) => ({
           ...prev,
@@ -927,6 +1142,16 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
           await clearQzhqSession()
           return
         }
+        if (qzhqRef.current !== session) return
+        const currentActive = activeRef.current[slot]
+        if (currentActive && (currentActive.phase === 'running' || currentActive.phase === 'unverified')) {
+          const streak = (uncertainRef.current[slot] ?? 0) + 1
+          uncertainRef.current[slot] = streak
+          if (streak >= 5 || Date.now() - currentActive.startedAt > 180 * 60 * 1000) {
+            uncertainRef.current[slot] = 0
+            updateActive(slot, null)
+          }
+        }
         setStatuses((prev) => ({
           ...prev,
           [slot]: {
@@ -937,7 +1162,7 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
         }))
       }
     },
-    [clearQzhqSession],
+    [clearQzhqSession, updateActive],
   )
 
   const refreshAllStatuses = useCallback(async () => {
@@ -953,6 +1178,24 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
     if (!hydrated || !qzhq) return
     void refreshAllStatuses()
   }, [hydrated, qzhq, refreshAllStatuses])
+
+  // 进行中的趣智会话由 Provider 统一对账（不再依赖水电页聚焦）：切 tab / 切 798 / 回前台都会收敛
+  useEffect(() => {
+    if (!hydrated || !qzhq) return undefined
+    const slots = (Object.keys(active) as UtilitySlot[]).filter((slot) => Boolean(active[slot]))
+    if (!slots.length) return undefined
+    const check = () => {
+      for (const slot of slots) void refreshStatus(slot)
+    }
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') check()
+    })
+    const timer = setInterval(check, 7000)
+    return () => {
+      subscription.remove()
+      clearInterval(timer)
+    }
+  }, [hydrated, qzhq, active, refreshStatus])
 
   const persistDevices = useCallback(
     async (next: Record<UtilitySlot, BoundDevice | null>) => {
@@ -1045,60 +1288,87 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
       if (!session) throw new Q.QzhqError('请先登录趣智账号。', 8)
       const device = devicesRef.current[slot]
       if (!device) throw new Q.QzhqError('请先扫码绑定设备。')
-      if (activeRef.current[slot]) return
+      const existing = activeRef.current[slot]
+      if (existing) {
+        if (existing.phase === 'starting') return
+        if (existing.phase === 'running' || existing.phase === 'stopping') return
+        // unverified：用户再次点开始，视为放弃旧记录
+      }
       delete stopGuardsRef.current[slot]
+      uncertainRef.current[slot] = 0
       const startedAt = Date.now()
       setLastResult(null)
-      setActive((prev) => {
-        const next = { ...prev, [slot]: { slot, snCode: device.snCode, startedAt, phase: 'starting' as const } }
-        activeRef.current = next
-        return next
-      })
+      updateActive(slot, { slot, snCode: device.snCode, startedAt, phase: 'starting' })
       try {
-        await Q.startQzhqWater(device.snCode, session)
+        try {
+          await Q.startQzhqWater(device.snCode, session)
+        } catch (err) {
+          if (err instanceof Q.QzhqError && err.code === 8) {
+            await clearQzhqSession()
+            throw err
+          }
+          if (isUncertainError(err)) {
+            // 写请求超时/网络异常：设备可能已经出水，保留「待确认」状态让用户停止或标记已关闭
+            updateActive(slot, { slot, snCode: device.snCode, startedAt, phase: 'unverified' })
+            void refreshStatus(slot)
+          }
+          throw err
+        }
         let timeIds: string | undefined
-        for (let i = 0; i < 12; i += 1) {
+        let lastStatusError: Q.QzhqError | null = null
+        const deadline = Date.now() + 25000
+        for (let i = 0; i < 12 && Date.now() < deadline; i += 1) {
           await sleep(i === 0 ? 800 : 1300)
-          const raw = await Q.fetchQzhqDeviceStatus(device.snCode, session)
-          if (raw.state === 'mine' && raw.timeIds) {
-            timeIds = raw.timeIds
-            setStatuses((prev) => ({
-              ...prev,
-              [slot]: { state: 'mine', timeIds, perMoney: raw.perMoney, at: Date.now() },
-            }))
-            break
-          }
-          if (raw.state === 'busy') {
-            throw new Q.QzhqError('设备正在被他人使用，请稍后再试。')
+          try {
+            const raw = await Q.fetchQzhqDeviceStatus(device.snCode, session)
+            if (raw.state === 'mine' && raw.timeIds) {
+              timeIds = raw.timeIds
+              setStatuses((prev) => ({
+                ...prev,
+                [slot]: { state: 'mine', timeIds, perMoney: raw.perMoney, at: Date.now() },
+              }))
+              break
+            }
+            if (raw.state === 'busy') {
+              lastStatusError = new Q.QzhqError('设备正在被他人使用，请稍后再试。')
+              break
+            }
+            if (raw.state === 'idle' && i >= 6) {
+              lastStatusError = new Q.QzhqError('设备没有启动，请稍后再试。')
+              break
+            }
+          } catch (err) {
+            if (err instanceof Q.QzhqError && err.code === 8) {
+              await clearQzhqSession()
+              throw err
+            }
+            // 状态查询异常/未知码：不当成空闲，继续重试
+            lastStatusError = null
           }
         }
         if (!timeIds) {
-          const raw = await Q.fetchQzhqDeviceStatus(device.snCode, session)
-          if (raw.state === 'mine' && raw.timeIds) timeIds = raw.timeIds
-        }
-        if (!timeIds) {
-          throw new Q.QzhqError('设备响应超时，请刷新状态查看；如已出水可再次点击停止。')
-        }
-        setActive((prev) => {
-          const next = {
-            ...prev,
-            [slot]: { slot, snCode: device.snCode, startedAt, timeIds, phase: 'running' as const },
+          if (lastStatusError && /没有启动/.test(lastStatusError.message)) {
+            updateActive(slot, null)
+            throw lastStatusError
           }
-          activeRef.current = next
-          return next
-        })
+          updateActive(slot, { slot, snCode: device.snCode, startedAt, phase: 'unverified' })
+          void refreshStatus(slot)
+          if (lastStatusError) throw lastStatusError
+          throw new Q.QzhqError('开启结果未确认，请点刷新查看；如已出水可直接停止或点「我已关闭」。')
+        }
+        uncertainRef.current[slot] = 0
+        delete stopGuardsRef.current[slot]
+        updateActive(slot, { slot, snCode: device.snCode, startedAt, timeIds, phase: 'running' })
       } catch (err) {
-        setActive((prev) => {
-          const next = { ...prev }
-          delete next[slot]
-          activeRef.current = next
-          return next
-        })
-        void refreshStatus(slot)
+        const cur = activeRef.current[slot]
+        if (cur && cur.phase === 'starting') {
+          updateActive(slot, null)
+          void refreshStatus(slot)
+        }
         throw err
       }
     },
-    [refreshStatus],
+    [clearQzhqSession, refreshStatus, updateActive],
   )
 
   const stopWater = useCallback(
@@ -1106,92 +1376,131 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
       const session = qzhqRef.current
       if (!session) throw new Q.QzhqError('请先登录趣智账号。', 8)
       const device = devicesRef.current[slot]
-      const currentActive = activeRef.current[slot]
       if (!device) throw new Q.QzhqError('设备未绑定。')
+      const currentActive = activeRef.current[slot]
+      const startedAt = currentActive?.startedAt ?? Date.now()
       let timeIds = currentActive?.timeIds
       if (!timeIds) {
-        const raw = await Q.fetchQzhqDeviceStatus(device.snCode, session)
-        if (raw.state === 'mine' && raw.timeIds) timeIds = raw.timeIds
+        let raw: Q.QzhqDeviceStatus
+        try {
+          raw = await Q.fetchQzhqDeviceStatus(device.snCode, session)
+        } catch (err) {
+          if (err instanceof Q.QzhqError && err.code === 8) await clearQzhqSession()
+          throw err
+        }
+        if (raw.state === 'mine' && raw.timeIds) {
+          timeIds = raw.timeIds
+        } else if (raw.state === 'idle') {
+          // 服务端确认已空闲：直接结束本地记录（费用未知）
+          const finishedAt = Date.now()
+          uncertainRef.current[slot] = 0
+          updateActive(slot, null)
+          setStatuses((prev) => ({ ...prev, [slot]: { state: 'idle', at: finishedAt } }))
+          const result: WaterResult = {
+            slot,
+            amount: null,
+            durationSeconds: Math.max(0, Math.round((finishedAt - startedAt) / 1000)),
+            at: finishedAt,
+          }
+          setLastResult(result)
+          return result
+        } else {
+          throw new Q.QzhqError('暂时无法确认订单信息，请稍后刷新再试。')
+        }
       }
-      if (!timeIds) {
-        throw new Q.QzhqError('没有找到进行中的订单，可能已经关闭。')
-      }
-      setActive((prev) => ({
-        ...prev,
-        [slot]: {
-          slot,
-          snCode: device.snCode,
-          startedAt: currentActive?.startedAt ?? Date.now(),
-          timeIds,
-          phase: 'stopping',
-        },
-      }))
+      if (!timeIds) throw new Q.QzhqError('没有找到进行中的订单，请刷新状态。')
+      uncertainRef.current[slot] = 0
+      updateActive(slot, { slot, snCode: device.snCode, startedAt, timeIds, phase: 'stopping' })
+      const restoreRunning = () =>
+        updateActive(slot, { slot, snCode: device.snCode, startedAt, timeIds, phase: 'running' })
       try {
         await Q.closeQzhqOrder(device.snCode, timeIds, session)
-        let idle = false
-        for (let i = 0; i < 16; i += 1) {
-          await sleep(i === 0 ? 300 : i < 6 ? 500 : 900)
-          const [rstRes, statusRes] = await Promise.allSettled([
-            Q.fetchQzhqCloseOrderRst(device.snCode, timeIds, session),
-            Q.fetchQzhqDeviceStatus(device.snCode, session),
-          ])
-          if (rstRes.status === 'fulfilled' && rstRes.value.closed) {
-            idle = true
-            break
-          }
-          if (statusRes.status === 'fulfilled' && statusRes.value.state === 'idle') {
-            idle = true
-            break
-          }
-        }
-        let consume: Q.QzhqConsumeResult = { upMoney: 0, perMoney: 0, fishTime: undefined }
-        const consumeAttempts = idle ? 8 : 4
-        for (let i = 0; i < consumeAttempts; i += 1) {
-          await sleep(i === 0 ? 180 : 700)
-          consume = await Q.fetchQzhqConsume(device.snCode, timeIds, session)
-          if (consume.upMoney > 0) break
-          if (consume.fishTime && i >= 2) break
-        }
-        const finishedAt = Date.now()
-        const result: WaterResult = {
-          slot,
-          amount: Math.round(consume.upMoney) / 1000,
-          durationSeconds: Math.max(
-            0,
-            Math.round((finishedAt - (currentActive?.startedAt ?? finishedAt)) / 1000),
-          ),
-          fishTime: consume.fishTime,
-          at: finishedAt,
-        }
-        stopGuardsRef.current[slot] = { timeIds, until: finishedAt + 120000 }
-        setLastResult(result)
-        setActive((prev) => {
-          const next = { ...prev }
-          delete next[slot]
-          activeRef.current = next
-          return next
-        })
-        setStatuses((prev) => ({
-          ...prev,
-          [slot]: { state: idle ? 'idle' : 'unknown', at: Date.now() },
-        }))
-        void refreshBills()
-        return result
       } catch (err) {
-        setActive((prev) => ({
-          ...prev,
-          [slot]: {
-            slot,
-            snCode: device.snCode,
-            startedAt: currentActive?.startedAt ?? Date.now(),
-            timeIds,
-            phase: 'running',
-          },
-        }))
+        if (err instanceof Q.QzhqError && err.code === 8) {
+          await clearQzhqSession()
+          throw err
+        }
+        // 关闭指令未确认：恢复「运行中」保留停止入口，下次再试
+        restoreRunning()
         throw err
       }
+      // 等待设备确认关闭（总时限约 16 秒）
+      let confirmed = false
+      const confirmDeadline = Date.now() + 16000
+      for (let i = 0; i < 16 && Date.now() < confirmDeadline; i += 1) {
+        await sleep(i === 0 ? 300 : i < 6 ? 500 : 900)
+        const [rstRes, statusRes] = await Promise.allSettled([
+          Q.fetchQzhqCloseOrderRst(device.snCode, timeIds, session),
+          Q.fetchQzhqDeviceStatus(device.snCode, session),
+        ])
+        if (rstRes.status === 'fulfilled' && rstRes.value.closed) {
+          confirmed = true
+          break
+        }
+        if (statusRes.status === 'fulfilled' && statusRes.value.state === 'idle') {
+          confirmed = true
+          break
+        }
+        const authErr =
+          rstRes.status === 'rejected' &&
+          rstRes.reason instanceof Q.QzhqError &&
+          rstRes.reason.code === 8
+            ? rstRes.reason
+            : statusRes.status === 'rejected' &&
+                statusRes.reason instanceof Q.QzhqError &&
+                statusRes.reason.code === 8
+              ? statusRes.reason
+              : null
+        if (authErr) {
+          await clearQzhqSession()
+          throw authErr
+        }
+      }
+      if (!confirmed) {
+        restoreRunning()
+        void refreshStatus(slot)
+        throw new Q.QzhqError('未确认设备已关闭，请稍后重试停止，或点击「我已关闭」。')
+      }
+      // 已确认关闭：先结束本地会话；费用查询失败不影响状态，只把金额标为待确认
+      const finishedAt = Date.now()
+      stopGuardsRef.current[slot] = timeIds
+      uncertainRef.current[slot] = 0
+      updateActive(slot, null)
+      setStatuses((prev) => ({ ...prev, [slot]: { state: 'idle', at: finishedAt } }))
+      let amount: number | null = null
+      let fishTime: string | undefined
+      for (let i = 0; i < 8; i += 1) {
+        await sleep(i === 0 ? 180 : 700)
+        try {
+          const consume = await Q.fetchQzhqConsume(device.snCode, timeIds, session)
+          fishTime = consume.fishTime ?? fishTime
+          if (consume.upMoney > 0) {
+            amount = Math.round(consume.upMoney) / 1000
+            break
+          }
+          if (consume.fishTime && i >= 2) {
+            amount = 0
+            break
+          }
+        } catch (err) {
+          if (err instanceof Q.QzhqError && err.code === 8) {
+            await clearQzhqSession()
+            break
+          }
+        }
+      }
+      const result: WaterResult = {
+        slot,
+        amount,
+        durationSeconds: Math.max(0, Math.round((finishedAt - startedAt) / 1000)),
+        fishTime,
+        at: finishedAt,
+      }
+      setLastResult(result)
+      void refreshBills()
+      return result
     },
-    [refreshBills],
+    [clearQzhqSession, refreshBills, refreshStatus, updateActive],
   )
 
   const clearLastResult = useCallback(() => setLastResult(null), [])
@@ -1218,6 +1527,7 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
       logoutEhall,
       refreshStatus,
       refreshAllStatuses,
+      dismissWater,
       bindDevice,
       unbindDevice,
       renameDevice,
@@ -1250,6 +1560,8 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
       life798,
       life798Captcha,
       life798Devices,
+      life798KindOverrides: currentKindOverrides,
+      setLife798DeviceKind,
       life798Statuses,
       life798Wallet,
       life798Bills,
@@ -1267,6 +1579,7 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
       removeLife798Device,
       startLife798,
       stopLife798,
+      dismissLife798Active,
     }),
     [
       hydrated,
@@ -1289,6 +1602,7 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
       logoutEhall,
       refreshStatus,
       refreshAllStatuses,
+      dismissWater,
       bindDevice,
       unbindDevice,
       renameDevice,
@@ -1321,6 +1635,8 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
       life798,
       life798Captcha,
       life798Devices,
+      currentKindOverrides,
+      setLife798DeviceKind,
       life798Statuses,
       life798Wallet,
       life798Bills,
@@ -1338,6 +1654,7 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
       removeLife798Device,
       startLife798,
       stopLife798,
+      dismissLife798Active,
     ],
   )
 

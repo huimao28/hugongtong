@@ -68,6 +68,15 @@ export interface QzhqDeviceStatus {
 
 type ParamValue = string | number | undefined | null
 
+const REQUEST_TIMEOUT_MS = 15000
+
+/** 服务端布尔值兼容 true/1/"1"/"true"，其余（"false"/"0"/缺失）一律按否处理 */
+function parseOwnerFlag(value: unknown): boolean {
+  if (value === true || value === 1) return true
+  if (typeof value === 'string') return /^(1|true)$/i.test(value.trim())
+  return false
+}
+
 async function md5(value: string): Promise<string> {
   return Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.MD5, value)
 }
@@ -112,15 +121,40 @@ async function request<T = unknown>(
     init.body = query.toString()
   }
 
-  const res = await fetch(url, init)
-  const text = await res.text()
+  // 连接与读取正文共用 15 秒截止时间：超时不自动重试写请求，提示「结果未确认」由界面刷新对账
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+  let res: Response
+  let text: string
+  try {
+    res = await fetch(url, { ...init, signal: controller.signal })
+    text = await res.text()
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new QzhqError('趣智服务响应超时，结果未确认，请稍后刷新查看。')
+    }
+    throw new QzhqError('趣智服务网络异常，结果未确认，请检查网络后重试。')
+  } finally {
+    clearTimeout(timer)
+  }
   let json: QzhqEnvelope<T>
   try {
     json = JSON.parse(text) as QzhqEnvelope<T>
   } catch {
-    throw new QzhqError('趣智服务返回异常，请稍后重试。')
+    throw new QzhqError('趣智服务返回异常，结果未确认，请稍后重试。')
   }
   if (!res.ok) throw new QzhqError(`趣智服务返回 ${res.status}`)
+  const rawCode = (json as { errorCode?: unknown }).errorCode
+  const code =
+    typeof rawCode === 'number'
+      ? rawCode
+      : typeof rawCode === 'string' && rawCode.trim() !== ''
+        ? Number(rawCode)
+        : Number.NaN
+  if (!Number.isInteger(code)) {
+    throw new QzhqError('趣智服务返回异常，结果未确认，请稍后重试。')
+  }
+  json.errorCode = code
   if (json.errorCode === 8) {
     throw new QzhqError('趣智登录已过期，请重新登录。', 8)
   }
@@ -234,12 +268,14 @@ export async function fetchQzhqDeviceStatus(
 
   if (res.errorCode === 307) {
     const data = res.data || {}
+    const isOwner = parseOwnerFlag(data.isOwner)
     return {
-      state: data.isOwner ? 'mine' : 'busy',
+      state: isOwner ? 'mine' : 'busy',
       message: res.message || '设备正在使用中',
-      timeIds: data.timeIds,
-      perMoney: data.perMoney,
-      isOwner: data.isOwner,
+      // 不是本人的订单不返回 timeIds，避免误用他人订单号去关水
+      timeIds: isOwner ? data.timeIds : undefined,
+      perMoney: isOwner ? data.perMoney : undefined,
+      isOwner,
     }
   }
   if (res.errorCode === 0 && (res.data === null || res.data === undefined)) {
@@ -248,7 +284,8 @@ export async function fetchQzhqDeviceStatus(
   if (res.errorCode === 311 || res.errorCode === 314) {
     return { state: 'offline', message: res.message || '设备暂不可用' }
   }
-  return { state: 'idle', message: res.message }
+  // 未列举的错误码不能当成空闲（否则可能把进行中的订单当已结束、或误以为已关闭）
+  throw new QzhqError(res.message || `设备状态未确认（${res.errorCode}）`, res.errorCode)
 }
 
 export async function startQzhqWater(
@@ -305,7 +342,8 @@ export async function fetchQzhqCloseOrderRst(
   const code = res.errorCode
   const message = res.message
   return {
-    closed: code === 0 || code === 40 || /已关闭|关闭成功|已结束/.test(message || ''),
+    // 只认明确的关闭码，不再凭提示文案判断
+    closed: code === 0 || code === 40,
     code,
     message,
   }
@@ -337,9 +375,19 @@ export async function fetchQzhqConsume(
     },
     session,
   )
-  const data = res.data || {}
+  if (res.errorCode !== 0) {
+    throw new QzhqError(res.message || '费用查询失败', res.errorCode)
+  }
+  if (!res.data || typeof res.data !== 'object') {
+    throw new QzhqError('费用信息尚未生成', res.errorCode)
+  }
+  const data = res.data
+  const upMoney = Number(data.upMoney)
+  if (data.upMoney === undefined || data.upMoney === null || !Number.isFinite(upMoney)) {
+    throw new QzhqError('费用金额异常', res.errorCode)
+  }
   return {
-    upMoney: Number(data.upMoney ?? 0),
+    upMoney,
     perMoney: Number(data.perMoney ?? 0),
     fishTime: data.fishTime,
   }

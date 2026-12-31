@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AppState, StyleSheet, View } from 'react-native'
 import { WebView, type WebViewMessageEvent, type WebViewNavigation } from 'react-native-webview'
@@ -15,6 +16,7 @@ import {
 } from '../services/jwxtScripts'
 import { useApp } from '../state/AppProvider'
 import { useUtility } from '../state/UtilityProvider'
+import { isoDate } from '../utils/date'
 import { friendlyError } from '../utils/errors'
 
 const HIDDEN_STYLES = StyleSheet.create({
@@ -33,6 +35,8 @@ const HIDDEN_STYLES = StyleSheet.create({
 })
 
 const JWGLXT_RE = /219\.138\.200\.19\/jwglxt/i
+/** 自动同步的节流：每天最多自动同步一次（手动点「立即同步」不受限制） */
+const AUTO_SYNC_DAY_KEY = 'hgt.ehall.autoSyncDay.v1'
 
 async function classifyTimetableFailure(fallbackMessage: string): Promise<string> {
   const controller = new AbortController()
@@ -65,6 +69,7 @@ function EhallTimetableBridge() {
   const {
     hydrated,
     autoSync,
+    lastSyncAt,
     ehallSyncTick,
     applyEhallTimetable,
     syncEhallTimetable,
@@ -76,7 +81,8 @@ function EhallTimetableBridge() {
   const injectedTickRef = useRef(0)
   const doneTickRef = useRef(0)
   const navUrlRef = useRef('')
-  const lastAutoRef = useRef(0)
+  const autoDayRef = useRef('')
+  const [autoDayLoaded, setAutoDayLoaded] = useState(false)
   const activeTickRef = useRef(0)
   const fallback = useMemo(() => autoTermParams(), [])
   const script = useMemo(
@@ -90,13 +96,43 @@ function EhallTimetableBridge() {
     activeTickRef.current = active ? ehallSyncTick : 0
   }, [active, ehallSyncTick])
 
+  // 先读出"上次自动同步是哪天"，读完之前不自动触发，避免每次冷启动都先同步一次
+  useEffect(() => {
+    let cancelled = false
+    AsyncStorage.getItem(AUTO_SYNC_DAY_KEY)
+      .then((value) => {
+        if (cancelled) return
+        autoDayRef.current = value || ''
+        setAutoDayLoaded(true)
+      })
+      .catch(() => {
+        if (!cancelled) setAutoDayLoaded(true)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   const autoTrigger = useCallback(() => {
+    if (!autoDayLoaded) return
     if (!hydrated || !utilityHydrated || !ehallLogged || !autoSync) return
-    const now = Date.now()
-    if (now - lastAutoRef.current < 5 * 60 * 1000) return
-    lastAutoRef.current = now
+    const today = isoDate(new Date())
+    if (autoDayRef.current === today) return
+    // 今天已经手动同步过（或上次自动同步成功）就不再自动同步
+    const syncedToday = lastSyncAt != null && isoDate(new Date(lastSyncAt)) === today
+    autoDayRef.current = today
+    void AsyncStorage.setItem(AUTO_SYNC_DAY_KEY, today).catch(() => undefined)
+    if (syncedToday) return
     syncEhallTimetable()
-  }, [hydrated, utilityHydrated, ehallLogged, autoSync, syncEhallTimetable])
+  }, [
+    autoDayLoaded,
+    hydrated,
+    utilityHydrated,
+    ehallLogged,
+    autoSync,
+    lastSyncAt,
+    syncEhallTimetable,
+  ])
 
   useEffect(() => {
     autoTrigger()
@@ -105,13 +141,10 @@ function EhallTimetableBridge() {
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
       if (state !== 'active') return
-      const now = Date.now()
-      if (!ehallLogged) return
-      if (now - lastAutoRef.current < 10 * 60 * 1000) return
       autoTrigger()
     })
     return () => sub.remove()
-  }, [autoTrigger, ehallLogged])
+  }, [autoTrigger])
 
   const closeTick = useCallback((tick: number) => {
     doneTickRef.current = tick
@@ -195,6 +228,7 @@ function EhallTimetableBridge() {
           url: EHALL_JWXT_URL,
           semester: semesterLabel(msg.xnm || fallback.xnm, msg.xqm || fallback.xqm),
           college: msg.college,
+          currentWeek: Number(msg.zc) || undefined,
         })
         closeTick(tick)
       } catch (err) {

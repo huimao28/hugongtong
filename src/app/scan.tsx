@@ -253,7 +253,7 @@ function createStyles(colors: ThemeColors) {
       marginTop: 14,
       color: '#fff',
       fontSize: 17,
-      fontFamily: 'serif',
+      fontFamily: 'sans-serif',
       fontWeight: '800',
     },
     permissionText: {

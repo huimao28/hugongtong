@@ -52,6 +52,8 @@ export interface Life798Bill {
   amount: number
   kind: Life798WaterKind
   timeMs: number
+  /** 账单对应的设备编号（若账单行带 dev.id）；用来反推设备是洗浴还是饮水 */
+  deviceId?: string
 }
 
 export interface Life798Stats {
@@ -355,19 +357,70 @@ function readNumber(value: unknown): number | undefined {
 }
 
 function classifyByName(name: string): Life798DeviceKind {
-  if (/饮水|直饮|开水|接水|水机|drink/i.test(name)) return 'drink'
-  if (/洗浴|淋浴|浴室|热水|澡|shower|bath/i.test(name)) return 'bath'
+  // 饮水优先：「热水直饮机」这类名字应归到饮水
+  if (/饮水|直饮|开水|接水|水机|净水|纯水|茶水|水站|水房|drink|dispenser/i.test(name)) return 'drink'
+  if (/洗浴|淋浴|浴室|澡堂|洗澡|热水|热泵|空气能|澡|浴|shower|bath/i.test(name)) return 'bath'
+  return 'unknown'
+}
+
+const DEVICE_KIND_FIELDS = [
+  'ptype',
+  'ptypeId',
+  'type',
+  'typeId',
+  'type_id',
+  'devType',
+  'dev_type',
+  'devTypeId',
+  'dev_type_id',
+  'deviceType',
+  'device_type',
+  'deviceTypeId',
+  'device_type_id',
+  'kind',
+  'devKind',
+  'cata',
+  'category',
+  'prodType',
+  'productType',
+  'product_type',
+  'model',
+  'tp',
+  'dt',
+]
+
+function readKindCandidate(value: unknown): Life798DeviceKind {
+  if (value === null || value === undefined || value === '') return 'unknown'
+  if (typeof value === 'object') {
+    const obj = value as Record<string, unknown>
+    return readKindCandidate(obj.id ?? obj.type ?? obj.code ?? obj.name ?? obj.value)
+  }
+  // 与 dev/start 的 ptype 一致：21 = 洗浴，91 = 饮水
+  const numeric = readNumber(value)
+  if (numeric === 21) return 'bath'
+  if (numeric === 91) return 'drink'
+  if (typeof value === 'string') {
+    const byName = classifyByName(value)
+    if (byName !== 'unknown') return byName
+  }
   return 'unknown'
 }
 
 function classifyDevice(row: Record<string, unknown>, name: string): Life798DeviceKind {
-  const raw = row.ptype ?? row.type ?? row.devType ?? row.dev_type ?? row.deviceType ?? row.device_type ?? row.kind ?? row.cata ?? row.category
-  const numeric = readNumber(raw)
-  if (numeric === 21) return 'bath'
-  if (numeric === 91 || numeric === 6) return 'drink'
-  if (typeof raw === 'string') {
-    const byRaw = classifyByName(raw)
-    if (byRaw !== 'unknown') return byRaw
+  // 遍历所有候选字段（含嵌套对象），任一字段命中即可，避免无关的 type:1 掩盖真实类型字段
+  const containers: Record<string, unknown>[] = [row]
+  for (const key of ['dev', 'device', 'gene', 'deviceType', 'devType', 'typeInfo']) {
+    const nested = row[key]
+    if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+      containers.push(nested as Record<string, unknown>)
+    }
+  }
+  for (const container of containers) {
+    for (const field of DEVICE_KIND_FIELDS) {
+      if (!(field in container)) continue
+      const kind = readKindCandidate(container[field])
+      if (kind !== 'unknown') return kind
+    }
   }
   return classifyByName(name)
 }
@@ -579,12 +632,14 @@ function parseLife798BillRows(records: unknown[]): Life798Bill[] {
     if (type === 21) kind = 'bath'
     else if (type === 91 || cata === 6) kind = 'drink'
     else kind = classifyByName(title) === 'bath' ? 'bath' : 'drink'
+    const deviceId = String(dev.id ?? '').trim()
     bills.push({
       id,
       title: title || (kind === 'bath' ? '洗浴消费' : '饮水消费'),
       amount,
       kind,
       timeMs,
+      deviceId: deviceId || undefined,
     })
   }
   return bills.sort((a, b) => b.timeMs - a.timeMs)

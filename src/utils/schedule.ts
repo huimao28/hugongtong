@@ -176,6 +176,35 @@ export function findLiveAndNext(
   return { live, next }
 }
 
+/** 列出未来 days 天内还没结束的课（按开始时间排序），给后台闹钟用 */
+export function listUpcomingSlots(
+  courses: Course[],
+  semesterStart: string,
+  times: PeriodTime[],
+  now: Date,
+  weekStart = 1,
+  days = 3,
+): SessionSlot[] {
+  const result: SessionSlot[] = []
+  const base = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  for (let offset = 0; offset < days; offset++) {
+    const date = addDays(base, offset)
+    const week = weekNumberFor(date, semesterStart, weekStart)
+    if (week < 1) continue
+    const day = weekdayIndex(date) + 1
+    const slots = courses
+      .flatMap((course) =>
+        course.sessions
+          .filter((s) => s.day === day && s.start <= times.length && isActive(s.weeks, week))
+          .map((session) => buildSlot(course, session, date, times)),
+      )
+      .filter((slot) => slot.end.getTime() > now.getTime())
+      .sort((a, b) => a.start.getTime() - b.start.getTime())
+    result.push(...slots)
+  }
+  return result
+}
+
 export function countdownLabel(target: Date, now: Date): string {
   const diff = target.getTime() - now.getTime()
   if (diff <= 0) return '即将开始'

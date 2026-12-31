@@ -19,7 +19,7 @@ import {
 import { useTheme } from '../state/ThemeProvider'
 import { PAPER_FONT } from '../theme/paper'
 import { PressableScale } from './PressableScale'
-import { GlassSurface, useGlassBackdrop } from './PaperUI'
+import { useGlassBackdrop } from './PaperUI'
 import { useTabBlurTarget } from './TabBlurTarget'
 
 const TAB_ORDER = ['today', 'life', 'services', 'profile'] as const
@@ -52,9 +52,11 @@ function TabButton({
   focused: boolean
   onPress: () => void
 }) {
-  const { colors, motion } = useTheme()
+  const { colors, mode, motion } = useTheme()
   const meta = TAB_META[name]
   const Icon = meta.icon
+  // 深色底栏上主色偏暗，选中态用更亮的蓝保证对比度
+  const activeColor = mode === 'dark' ? '#8CC5FF' : colors.indigo
   const progress = useSharedValue(focused ? 1 : 0)
 
   useEffect(() => {
@@ -81,14 +83,14 @@ function TabButton({
       <Animated.View style={[styles.tabInner, contentStyle]}>
         <Icon
           size={19}
-          color={focused ? colors.indigo : colors.muted}
+          color={focused ? activeColor : colors.muted}
           strokeWidth={focused ? 2.15 : 1.8}
         />
         <Text
           numberOfLines={1}
           style={[
             styles.label,
-            { color: focused ? colors.indigo : colors.muted },
+            { color: focused ? activeColor : colors.muted },
             focused && styles.labelActive,
           ]}
         >
@@ -99,13 +101,19 @@ function TabButton({
   )
 }
 
+/**
+ * 悬浮胶囊底栏（接手前的透明毛玻璃版）：
+ * 半透明胶囊 + BlurView 实时模糊下方透出的页面内容；
+ * 选中项为浅色胶囊底（主色软底 + 主色图标文字）。
+ */
 export function CapsuleTabBar({ state, navigateToTab, insets }: CapsuleTabBarProps) {
-  const { colors, mode, motion } = useTheme()
+  const { mode, motion } = useTheme()
   const backdrop = useGlassBackdrop()
   const [barWidth, setBarWidth] = useState(0)
   const activeRoute = state.routes[state.index]
   // 当前 tab 的页面内容 BlurTarget（底栏不在 BlurTarget 里面，避免 RenderNode 自引用崩溃）
   const tabBlurTarget = useTabBlurTarget(activeRoute?.name ?? '')
+  const blurTarget = tabBlurTarget ?? backdrop ?? undefined
   const visibleRoutes = TAB_ORDER.map((name) =>
     state.routes.find((route) => route.name === name),
   ).filter((route): route is { key: string; name: TabName } => Boolean(route))
@@ -133,15 +141,7 @@ export function CapsuleTabBar({ state, navigateToTab, insets }: CapsuleTabBarPro
       withTiming(0.92, { duration: 55 }),
       withSpring(1, { damping: 17, stiffness: 280, mass: 0.72 }),
     )
-  }, [
-    activeIndex,
-    indicatorOpacity,
-    indicatorX,
-    motion.springSnappy,
-    slot,
-    squash,
-    stretch,
-  ])
+  }, [activeIndex, indicatorOpacity, indicatorX, motion.springSnappy, slot, squash, stretch])
 
   const indicatorStyle = useAnimatedStyle(() => ({
     opacity: indicatorOpacity.value,
@@ -154,80 +154,119 @@ export function CapsuleTabBar({ state, navigateToTab, insets }: CapsuleTabBarPro
 
   if (!visibleRoutes.length) return null
 
-  const lensFill = mode === 'dark' ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.12)'
-  const lensGradient =
-    mode === 'dark'
-      ? (['rgba(255,255,255,0.18)', 'rgba(255,255,255,0.01)', 'rgba(255,255,255,0.08)'] as const)
-      : (['rgba(255,255,255,0.38)', 'rgba(255,255,255,0.02)', 'rgba(255,252,245,0.14)'] as const)
-  // 底栏本体：不再叠重白（之前 fill 0.14 + 高光 0.40 + light tint 0.39 ≈ 七成白），
-  // 改用 default tint（约 0.44×intensity 的薄白）+ 很轻的高光，让下面内容透出来
-  const shellOverlay =
-    mode === 'dark'
-      ? (['rgba(255,255,255,0.08)', 'rgba(255,255,255,0.01)', 'rgba(255,255,255,0.05)'] as const)
-      : (['rgba(255,255,255,0.14)', 'rgba(255,255,255,0.01)', 'rgba(255,255,255,0.07)'] as const)
+  const dark = mode === 'dark'
+  // 选中胶囊：浅色用主色软底；深色用「深蓝玻璃」——主色半透明底 + 轻微内高光，避免发灰
+  const indicatorFill = dark ? 'rgba(79,163,245,0.20)' : 'rgba(231,241,253,0.72)'
+  const indicatorGradient = dark
+    ? (['rgba(140,197,255,0.26)', 'rgba(79,163,245,0.06)', 'rgba(79,163,245,0.16)'] as const)
+    : (['rgba(255,255,255,0.55)', 'rgba(255,255,255,0.10)', 'rgba(255,255,255,0.28)'] as const)
+  // 底栏本体：浅色是薄白 tint；深色是深色磨砂玻璃（深色底 + 很轻的顶部高光），不再用白色叠加层
+  const shellOverlay = dark
+    ? (['rgba(255,255,255,0.06)', 'rgba(255,255,255,0.00)', 'rgba(255,255,255,0.02)'] as const)
+    : (['rgba(255,255,255,0.14)', 'rgba(255,255,255,0.01)', 'rgba(255,255,255,0.07)'] as const)
 
   return (
     <View
       pointerEvents="box-none"
       style={[styles.wrap, { paddingBottom: Math.max(insets.bottom, 8) + 8 }]}
     >
-      <GlassSurface
-        blur
-        blurTarget={tabBlurTarget ?? undefined}
-        style={styles.island}
-        contentStyle={styles.islandContent}
-        intensity={24}
-        tint="default"
-        overlayColors={shellOverlay}
-        fill={mode === 'dark' ? 'rgba(18,17,15,0.30)' : 'rgba(255,255,255,0.08)'}
-        rim={mode === 'dark' ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.78)'}
-        onLayout={(event) => setBarWidth(Math.floor(event.nativeEvent.layout.width))}
+      <View
+        style={[
+          styles.islandShadow,
+          {
+            boxShadow: dark
+              ? '0px 12px 30px rgba(0,0,0,0.55)'
+              : '0px 10px 26px rgba(23,43,77,0.12)',
+          },
+        ]}
       >
-        {slot > 0 ? (
-          <Animated.View
-            pointerEvents="none"
-            style={[
-              styles.indicator,
-              {
-                width: Math.max(slot - 8, 0),
-                backgroundColor: lensFill,
-                borderColor: colors.glassHighlight,
-              },
-              indicatorStyle,
-            ]}
-          >
-            {tabBlurTarget ?? backdrop ? (
-              <BlurView
-                pointerEvents="none"
-                blurTarget={tabBlurTarget ?? backdrop ?? undefined}
-                blurMethod="dimezisBlurViewSdk31Plus"
-                intensity={20}
-                tint="default"
-                style={StyleSheet.absoluteFill}
-              />
-            ) : null}
-            <LinearGradient
-              colors={lensGradient}
-              locations={[0, 0.5, 1]}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 1 }}
+        <View
+          style={[
+            styles.islandClip,
+            {
+              borderColor: dark ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.78)',
+              backgroundColor: dark ? 'rgba(20,26,34,0.86)' : 'rgba(255,255,255,0.08)',
+            },
+          ]}
+          onLayout={(event) => setBarWidth(Math.floor(event.nativeEvent.layout.width))}
+        >
+          {blurTarget ? (
+            <BlurView
+              pointerEvents="none"
+              blurTarget={blurTarget}
+              blurMethod="dimezisBlurViewSdk31Plus"
+              intensity={dark ? 30 : 24}
+              tint={dark ? 'dark' : 'default'}
               style={StyleSheet.absoluteFill}
             />
-          </Animated.View>
-        ) : null}
-
-        {visibleRoutes.map((route) => (
-          <TabButton
-            key={route.key}
-            routeKey={route.key}
-            name={route.name}
-            focused={route.key === activeRoute?.key}
-            onPress={() => {
-              if (route.key !== activeRoute?.key) navigateToTab(route.key)
-            }}
+          ) : null}
+          <LinearGradient
+            pointerEvents="none"
+            colors={shellOverlay}
+            locations={[0, 0.48, 1]}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={StyleSheet.absoluteFill}
           />
-        ))}
-      </GlassSurface>
+          <LinearGradient
+            pointerEvents="none"
+            colors={['rgba(255,255,255,0)', 'rgba(255,255,255,0.7)', 'rgba(255,255,255,0)']}
+            start={{ x: 0, y: 0.5 }}
+            end={{ x: 1, y: 0.5 }}
+            style={[styles.specular, dark && styles.specularDark]}
+          />
+
+          <View style={styles.islandContent}>
+            {slot > 0 ? (
+              <Animated.View
+                pointerEvents="none"
+                style={[
+                  styles.indicator,
+                  {
+                    width: Math.max(slot - 8, 0),
+                    backgroundColor: indicatorFill,
+                    borderColor: dark ? 'rgba(140,197,255,0.28)' : 'rgba(255,255,255,0.70)',
+                    boxShadow: dark
+                      ? '0px 2px 10px rgba(0,0,0,0.35)'
+                      : '0px 4px 12px rgba(0,0,0,0.10)',
+                  },
+                  indicatorStyle,
+                ]}
+              >
+                {blurTarget ? (
+                  <BlurView
+                    pointerEvents="none"
+                    blurTarget={blurTarget}
+                    blurMethod="dimezisBlurViewSdk31Plus"
+                    intensity={dark ? 18 : 20}
+                    tint={dark ? 'dark' : 'default'}
+                    style={StyleSheet.absoluteFill}
+                  />
+                ) : null}
+                <LinearGradient
+                  colors={indicatorGradient}
+                  locations={[0, 0.5, 1]}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 1 }}
+                  style={StyleSheet.absoluteFill}
+                />
+              </Animated.View>
+            ) : null}
+
+            {visibleRoutes.map((route) => (
+              <TabButton
+                key={route.key}
+                routeKey={route.key}
+                name={route.name}
+                focused={route.key === activeRoute?.key}
+                onPress={() => {
+                  if (route.key !== activeRoute?.key) navigateToTab(route.key)
+                }}
+              />
+            ))}
+          </View>
+        </View>
+      </View>
     </View>
   )
 }
@@ -241,17 +280,33 @@ const styles = StyleSheet.create({
     zIndex: 40,
     alignItems: 'center',
   },
-  island: {
+  islandShadow: {
     alignSelf: 'stretch',
     marginHorizontal: 12,
-    height: 58,
     borderRadius: 29,
   },
+  islandClip: {
+    height: 58,
+    borderRadius: 29,
+    borderWidth: 1,
+    overflow: 'hidden',
+  },
+  specular: {
+    position: 'absolute',
+    zIndex: 2,
+    top: 0,
+    left: 18,
+    right: 18,
+    height: 1,
+    opacity: 0.72,
+  },
+  specularDark: { opacity: 0.16 },
   islandContent: {
     height: 58,
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 0,
+    zIndex: 1,
   },
   indicator: {
     position: 'absolute',
@@ -262,7 +317,7 @@ const styles = StyleSheet.create({
     borderRadius: 24,
     borderWidth: 1,
     overflow: 'hidden',
-    boxShadow: '0px 4px 12px rgba(0,0,0,0.14)',
+    boxShadow: '0px 4px 12px rgba(0,0,0,0.10)',
   },
   tab: {
     flex: 1,
